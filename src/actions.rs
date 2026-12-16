@@ -515,14 +515,22 @@ pub async fn run_take_off_actions(
     }
 
     if cfg.laptop_screen_on && !cfg.laptop_on_command.is_empty() {
+        let was_off = is_laptop_screen_off().await;
         if run_cmd(&cfg.laptop_on_command).await {
             ran.push("laptop_screen_on".to_string());
+            // Give Hyprland/Quickshell a brief moment to register the re-enabled eDP output
+            // before requesting a Wayland session lock surface.
+            if was_off && cfg.lock_screen {
+                tokio::time::sleep(Duration::from_millis(400)).await;
+            }
         }
     }
 
     if cfg.lock_screen && !cfg.lock_command.is_empty() {
-        if run_cmd(&cfg.lock_command).await {
-            ran.push("lock_screen".to_string());
+        if !is_session_locked().await {
+            if run_cmd(&cfg.lock_command).await {
+                ran.push("lock_screen".to_string());
+            }
         }
     }
 
@@ -530,6 +538,8 @@ pub async fn run_take_off_actions(
 }
 
 /// Execute configured put-on actions (active `not_worn -> worn` transition):
+/// - Never alters display power or stay-awake while the Wayland session is locked
+///   (prevents Asahi `apple-dcp` 0-output DPMS lock loops on accidental bumps).
 /// - Acquire smart idle inhibit (respects manual Stay Awake)
 /// - Route audio to XREAL Bose speakers (respects BT/AirPlay/headphones)
 /// - Turn laptop screen off if `xreal` auto mode is enabled and mirror mode is off
@@ -539,14 +549,15 @@ pub async fn run_put_on_actions(
     audio: &AudioManager,
 ) -> Vec<String> {
     let mut ran = Vec::new();
+    let locked = is_session_locked().await;
 
-    if idle.acquire().await {
+    if !locked && idle.acquire().await {
         ran.push("idle_inhibit".to_string());
     }
 
     ran.extend(audio.route_to_glasses().await);
 
-    if cfg.laptop_screen_off_if_auto && !cfg.laptop_off_command.is_empty() {
+    if !locked && cfg.laptop_screen_off_if_auto && !cfg.laptop_off_command.is_empty() {
         if xreal_auto_enabled() && !is_mirror_enabled().await {
             if run_cmd(&cfg.laptop_off_command).await {
                 ran.push("laptop_screen_off".to_string());
@@ -603,6 +614,26 @@ async fn is_mirror_enabled() -> bool {
         Command::new("omarchy-hyprland-toggle-enabled")
             .arg("internal-monitor-mirror")
             .status(),
+    )
+    .await;
+    matches!(res, Ok(Ok(status)) if status.success())
+}
+
+async fn is_laptop_screen_off() -> bool {
+    let res = timeout(
+        CMD_TIMEOUT,
+        Command::new("omarchy-hyprland-toggle-enabled")
+            .arg("internal-monitor-disable")
+            .status(),
+    )
+    .await;
+    matches!(res, Ok(Ok(status)) if status.success())
+}
+
+async fn is_session_locked() -> bool {
+    let res = timeout(
+        CMD_TIMEOUT,
+        Command::new("omarchy-hyprland-session-locked").status(),
     )
     .await;
     matches!(res, Ok(Ok(status)) if status.success())

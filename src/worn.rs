@@ -11,6 +11,9 @@ use std::collections::VecDeque;
 
 const BUCKET_DURATION_SECS: f64 = 0.05; // 50ms buckets -> 20 buckets = 1.0s sliding window
 const MAX_BUCKETS: usize = 20;
+/// Brief settling cooldown (ms) after a `TakenOff` transition so table bumps or
+/// releasing the temples cannot immediately bounce `taken_off -> put_on`.
+const POST_TAKE_OFF_COOLDOWN_MS: u64 = 2_500;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -87,6 +90,7 @@ pub struct WornDetector {
     move_secs: f64,
     last_metrics: Option<MotionMetrics>,
     last_time_ns: Option<u64>,
+    last_taken_off_ms: Option<u64>,
 }
 
 impl WornDetector {
@@ -103,6 +107,7 @@ impl WornDetector {
             move_secs: 0.0,
             last_metrics: None,
             last_time_ns: None,
+            last_taken_off_ms: None,
         }
     }
 
@@ -117,6 +122,7 @@ impl WornDetector {
         self.move_secs = 0.0;
         self.last_metrics = None;
         self.last_time_ns = None;
+        self.last_taken_off_ms = None;
     }
 
     pub fn update_config(&mut self, cfg: WornConfig) {
@@ -350,7 +356,14 @@ impl WornDetector {
                 }
             }
             WornState::NotWorn => {
-                if self.move_secs >= self.cfg.on_delay_secs {
+                let in_cooldown = self
+                    .last_taken_off_ms
+                    .is_some_and(|t| now_ms.saturating_sub(t) < POST_TAKE_OFF_COOLDOWN_MS);
+                if in_cooldown {
+                    self.move_secs = 0.0;
+                    self.confidence = 0.95;
+                    None
+                } else if self.move_secs >= self.cfg.on_delay_secs {
                     self.confidence = 0.95;
                     self.transition_to(WornState::Worn, now_ms)
                 } else {
@@ -371,11 +384,19 @@ impl WornDetector {
         }
         self.state = target;
         self.since_ms = now_ms;
+        self.still_secs = 0.0;
+        self.move_secs = 0.0;
         match (prev, target) {
             (WornState::Unknown, WornState::Worn) => Some(WornTransition::InitialWorn),
             (WornState::Unknown, WornState::NotWorn) => Some(WornTransition::InitialNotWorn),
-            (WornState::Worn, WornState::NotWorn) => Some(WornTransition::TakenOff),
-            (WornState::NotWorn, WornState::Worn) => Some(WornTransition::PutOn),
+            (WornState::Worn, WornState::NotWorn) => {
+                self.last_taken_off_ms = Some(now_ms);
+                Some(WornTransition::TakenOff)
+            }
+            (WornState::NotWorn, WornState::Worn) => {
+                self.last_taken_off_ms = None;
+                Some(WornTransition::PutOn)
+            }
             _ => None,
         }
     }
@@ -465,5 +486,29 @@ mod tests {
         });
         assert!(tr.is_empty(), "typing vibration should not trigger put-on: {tr:?}");
         assert_eq!(det.snapshot().state, WornState::NotWorn);
+    }
+
+    #[test]
+    fn brief_bump_immediately_after_take_off_does_not_bounce_to_put_on() {
+        let mut det = WornDetector::new(WornConfig::default(), 0);
+        let mut t = 0u64;
+
+        // Start worn
+        feed_samples(&mut det, &mut t, 1.2, |_| ([0.05, 0.25, 0.0], [0.0, 9.81, 0.0]));
+        assert_eq!(det.snapshot().state, WornState::Worn);
+
+        // Set down for 6s -> TakenOff
+        let tr_off = feed_samples(&mut det, &mut t, 6.0, |_| ([0.0, 0.0, 0.0], [0.0, 9.81, 0.0]));
+        assert_eq!(tr_off, vec![WornTransition::TakenOff]);
+
+        // Brief temple/desk bump 1s after take-off must be ignored during cooldown
+        let tr_bump = feed_samples(&mut det, &mut t, 1.0, |_| ([0.05, 0.20, 0.0], [0.0, 9.81, 0.0]));
+        assert!(tr_bump.is_empty(), "post-take-off bump should be ignored: {tr_bump:?}");
+        assert_eq!(det.snapshot().state, WornState::NotWorn);
+
+        // Wait past cooldown, then genuinely pick up -> PutOn fires cleanly
+        feed_samples(&mut det, &mut t, 2.0, |_| ([0.0, 0.0, 0.0], [0.0, 9.81, 0.0]));
+        let tr_on = feed_samples(&mut det, &mut t, 1.0, |_| ([0.05, 0.25, 0.0], [0.0, 9.81, 0.0]));
+        assert_eq!(tr_on, vec![WornTransition::PutOn]);
     }
 }
