@@ -17,6 +17,40 @@ pub struct AppConfig {
     pub idle: IdleConfig,
     pub audio: AudioConfig,
     pub glasses_control: GlassesControlConfig,
+    pub parallax: ParallaxConfig,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ParallaxConfig {
+    /// Enable the GPU head-tracked 3D parallax background layer (`xreal-parallax`) on the XREAL display.
+    pub enabled: bool,
+    /// Visual style: "wallpaper", "wallpaper_grid", "void_stars", or "cyber_grid".
+    pub style: String,
+    /// Head-tracking mode: "spring" (drift-free elastic return) or "anchor" (relative yaw/pitch).
+    pub tracking: String,
+    /// Parallax depth multiplier (0.2..=2.0).
+    pub strength: f64,
+    /// Draw live head-parallaxed cast drop-shadows beneath Hyprland tiled/floating windows.
+    pub tile_shadows: bool,
+    /// Opt-in subtle Hyprland gaps/rounding/inactive-translucency boost while parallax is active.
+    pub floating_glass: bool,
+    /// Invert parallax direction ("window into world" vs "floating canvas").
+    pub invert: bool,
+}
+
+impl Default for ParallaxConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            style: "wallpaper".to_string(),
+            tracking: "spring".to_string(),
+            strength: 1.0,
+            tile_shadows: true,
+            floating_glass: false,
+            invert: false,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -339,6 +373,32 @@ impl AppConfig {
             "audio.follow_me" => self.audio.follow_me = parse_bool(value)?,
             "audio.switch_mic" => self.audio.switch_mic = parse_bool(value)?,
             "glasses_control.enabled" => self.glasses_control.enabled = parse_bool(value)?,
+            "parallax.enabled" => self.parallax.enabled = parse_bool(value)?,
+            "parallax.style" => {
+                let s = value.trim().to_ascii_lowercase();
+                match s.as_str() {
+                    "wallpaper" | "wallpaper_grid" | "void_stars" | "cyber_grid" => {
+                        self.parallax.style = s;
+                    }
+                    _ => {
+                        return Err(
+                            "parallax.style must be wallpaper, wallpaper_grid, void_stars, or cyber_grid"
+                                .into(),
+                        );
+                    }
+                }
+            }
+            "parallax.tracking" => {
+                let t = value.trim().to_ascii_lowercase();
+                match t.as_str() {
+                    "spring" | "anchor" => self.parallax.tracking = t,
+                    _ => return Err("parallax.tracking must be spring or anchor".into()),
+                }
+            }
+            "parallax.strength" => self.parallax.strength = parse_f64(value)?.clamp(0.2, 2.0),
+            "parallax.tile_shadows" => self.parallax.tile_shadows = parse_bool(value)?,
+            "parallax.floating_glass" => self.parallax.floating_glass = parse_bool(value)?,
+            "parallax.invert" => self.parallax.invert = parse_bool(value)?,
             other => return Err(format!("unknown config key '{other}'")),
         }
         Ok(())
@@ -368,5 +428,29 @@ lock_screen = false
         assert!(cfg.idle.inhibit_while_worn);
         assert!(cfg.audio.follow_me);
         assert!(!cfg.audio.switch_mic);
+        assert!(!cfg.parallax.enabled);
+        assert_eq!(cfg.parallax.style, "wallpaper");
+        assert_eq!(cfg.parallax.tracking, "spring");
+    }
+
+    #[test]
+    fn validates_parallax_config_keys() {
+        let mut cfg = AppConfig::default();
+        cfg.set_key("parallax.enabled", "true").unwrap();
+        cfg.set_key("parallax.style", "cyber_grid").unwrap();
+        cfg.set_key("parallax.tracking", "anchor").unwrap();
+        cfg.set_key("parallax.strength", "1.5").unwrap();
+        cfg.set_key("parallax.tile_shadows", "false").unwrap();
+        cfg.set_key("parallax.floating_glass", "true").unwrap();
+        cfg.set_key("parallax.invert", "true").unwrap();
+        assert!(cfg.parallax.enabled);
+        assert_eq!(cfg.parallax.style, "cyber_grid");
+        assert_eq!(cfg.parallax.tracking, "anchor");
+        assert!((cfg.parallax.strength - 1.5).abs() < 1e-9);
+        assert!(!cfg.parallax.tile_shadows);
+        assert!(cfg.parallax.floating_glass);
+        assert!(cfg.parallax.invert);
+        assert!(cfg.set_key("parallax.style", "bogus").is_err());
+        assert!(cfg.set_key("parallax.tracking", "bogus").is_err());
     }
 }

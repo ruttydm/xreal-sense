@@ -10,7 +10,7 @@
 //! - On unplug, cleanly resets state without firing a false take-off lock, then returns to idle.
 
 use crate::actions::{
-    AudioManager, IdleManager, run_disconnect_cleanup, run_initial_worn_actions,
+    AudioManager, IdleManager, ParallaxManager, run_disconnect_cleanup, run_initial_worn_actions,
     run_put_on_actions, run_take_off_actions,
 };
 use crate::config::AppConfig;
@@ -43,7 +43,9 @@ pub async fn run_daemon(mut cfg: AppConfig, config_path: Option<PathBuf>) -> Res
     let (shut_tx, mut shut_rx) = watch::channel(false);
     let idle = Arc::new(IdleManager::new(cfg.idle.clone()));
     let audio = Arc::new(AudioManager::new(cfg.audio.clone()));
+    let parallax = Arc::new(ParallaxManager::new());
     idle.cleanup_stale().await;
+    parallax.cleanup_stale().await;
 
     let server_handle = tokio::spawn(serve_socket(listener, hub.clone(), shut_rx.clone()));
 
@@ -84,6 +86,7 @@ pub async fn run_daemon(mut cfg: AppConfig, config_path: Option<PathBuf>) -> Res
                     config_path.as_deref(),
                     &idle,
                     &audio,
+                    &parallax,
                     &hub,
                     None,
                 )
@@ -103,12 +106,13 @@ pub async fn run_daemon(mut cfg: AppConfig, config_path: Option<PathBuf>) -> Res
                     _ = netlink.wait_event() => {}
                     Some(cmd) = ctrl_rx.recv() => {
                         if matches!(cmd, DaemonControl::ReloadConfig) {
-                            reload_config_in_place(&mut cfg, config_path.as_deref(), &idle, &audio, &hub, None).await;
+                            reload_config_in_place(&mut cfg, config_path.as_deref(), &idle, &audio, &parallax, &hub, None).await;
                         }
                     }
                     _ = tokio::time::sleep(Duration::from_millis(400)) => {}
                 }
             } else {
+                parallax.stop().await;
                 let cleaned = run_disconnect_cleanup(&idle, &audio).await;
                 if !cleaned.is_empty() {
                     eprintln!("xreal-sense: unplug cleanup executed: {}", cleaned.join(", "));
@@ -118,7 +122,7 @@ pub async fn run_daemon(mut cfg: AppConfig, config_path: Option<PathBuf>) -> Res
                     _ = netlink.wait_event() => {}
                     Some(cmd) = ctrl_rx.recv() => {
                         if matches!(cmd, DaemonControl::ReloadConfig) {
-                            reload_config_in_place(&mut cfg, config_path.as_deref(), &idle, &audio, &hub, None).await;
+                            reload_config_in_place(&mut cfg, config_path.as_deref(), &idle, &audio, &parallax, &hub, None).await;
                         }
                     }
                 }
@@ -175,6 +179,7 @@ pub async fn run_daemon(mut cfg: AppConfig, config_path: Option<PathBuf>) -> Res
             &hub,
             &idle,
             &audio,
+            &parallax,
             &mut ctrl_rx,
             &mut shut_rx,
         )
@@ -190,9 +195,10 @@ pub async fn run_daemon(mut cfg: AppConfig, config_path: Option<PathBuf>) -> Res
             Some(link.interface),
         ));
 
-        // On real physical unplug, release idle inhibit & restore laptop speakers immediately.
-        // On a transient TCP hiccup while USB is still attached, avoid momentarily bouncing audio.
+        // On real physical unplug, release idle inhibit, stop parallax & restore laptop speakers immediately.
+        // On a transient TCP hiccup while USB is still attached, avoid momentarily bouncing audio/parallax.
         if !is_xreal_usb_net_present() {
+            parallax.stop().await;
             let cleaned = run_disconnect_cleanup(&idle, &audio).await;
             if !cleaned.is_empty() {
                 eprintln!("xreal-sense: unplug cleanup executed: {}", cleaned.join(", "));
@@ -206,6 +212,7 @@ pub async fn run_daemon(mut cfg: AppConfig, config_path: Option<PathBuf>) -> Res
         }
     }
 
+    parallax.stop().await;
     if idle.release().await {
         eprintln!("xreal-sense: released idle inhibit on shutdown");
     }
@@ -233,6 +240,7 @@ async fn reload_config_in_place(
     config_path: Option<&Path>,
     idle: &Arc<IdleManager>,
     audio: &Arc<AudioManager>,
+    parallax: &Arc<ParallaxManager>,
     hub: &Arc<IpcHub>,
     worn: Option<&mut WornDetector>,
 ) {
@@ -247,6 +255,7 @@ async fn reload_config_in_place(
                 None => (false, None, false),
             };
             idle.apply_config(next.idle.clone(), currently_worn).await;
+            parallax.sync(&next.parallax, connected).await;
             let (prev_audio, next_audio) = audio.update_config(next.audio.clone());
             if !prev_audio && next_audio && currently_worn {
                 let audio_clone = audio.clone();
@@ -284,9 +293,11 @@ async fn run_connected_session(
     hub: &Arc<IpcHub>,
     idle: &Arc<IdleManager>,
     audio: &Arc<AudioManager>,
+    parallax: &Arc<ParallaxManager>,
     ctrl_rx: &mut mpsc::UnboundedReceiver<DaemonControl>,
     shut_rx: &mut watch::Receiver<bool>,
 ) {
+    parallax.sync(&cfg.parallax, true).await;
     let mut parser = StreamParser::new();
     let mut fusion = SensorFusion::new(FusionConfig::from(&cfg.fusion));
     let mut worn = WornDetector::new(cfg.worn.clone(), now_unix_ms());
@@ -372,6 +383,7 @@ async fn run_connected_session(
                         config_path,
                         idle,
                         audio,
+                        parallax,
                         hub,
                         Some(&mut worn),
                     )
@@ -654,6 +666,7 @@ mod tests {
         cfg.actions.on_put_on.laptop_screen_off_if_auto = false;
         cfg.idle.inhibit_while_worn = false;
         cfg.audio.follow_me = false;
+        cfg.parallax.enabled = false;
 
         let (hub, mut ctrl_rx) = IpcHub::new(60.0);
         let idle = Arc::new(IdleManager::with_marker_path(
@@ -661,6 +674,9 @@ mod tests {
             std::env::temp_dir().join(format!("xreal-sense-e2e-{}.idle", std::process::id())),
         ));
         let audio = Arc::new(AudioManager::new(cfg.audio.clone()));
+        let parallax = Arc::new(ParallaxManager::with_marker_path(
+            std::env::temp_dir().join(format!("xreal-sense-e2e-{}.glass", std::process::id())),
+        ));
         let (shut_tx, mut shut_rx) = watch::channel(false);
         let server_task = tokio::spawn(serve_socket(listener, hub.clone(), shut_rx.clone()));
 
@@ -692,6 +708,7 @@ mod tests {
                 &session_hub,
                 &idle,
                 &audio,
+                &parallax,
                 &mut ctrl_rx,
                 &mut shut_rx,
             )

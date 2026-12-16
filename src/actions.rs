@@ -4,13 +4,13 @@
 //! - Audio Follow-Me (PipeWire sink/source routing via `omarchy audio`, never overriding
 //!   Bluetooth, AirPlay, wired headphones, or external USB DACs)
 
-use crate::config::{AudioConfig, IdleConfig, PutOnActions, TakeOffActions};
+use crate::config::{AudioConfig, IdleConfig, ParallaxConfig, PutOnActions, TakeOffActions};
 use std::env;
 use std::fs;
 use std::path::PathBuf;
 use std::sync::Mutex;
 use std::time::Duration;
-use tokio::process::Command;
+use tokio::process::{Child, Command};
 use tokio::time::timeout;
 
 const CMD_TIMEOUT: Duration = Duration::from_secs(5);
@@ -481,6 +481,131 @@ async fn set_default_input(node_id: &str, source_name: &str) -> bool {
         source_name.into(),
     ])
     .await
+}
+
+// ---------------------------------------------------------------------------
+// Head-Tracked 3D Parallax Desktop Supervisor (`xreal-parallax` + Floating Glass)
+// ---------------------------------------------------------------------------
+
+pub struct ParallaxManager {
+    child: tokio::sync::Mutex<Option<Child>>,
+    glass_marker: PathBuf,
+    glass_owned: Mutex<bool>,
+}
+
+impl ParallaxManager {
+    pub fn new() -> Self {
+        Self::with_marker_path(default_glass_marker_path())
+    }
+
+    pub fn with_marker_path(glass_marker: PathBuf) -> Self {
+        Self {
+            child: tokio::sync::Mutex::new(None),
+            glass_marker,
+            glass_owned: Mutex::new(false),
+        }
+    }
+
+    /// Restore Hyprland if a previous daemon exited unexpectedly while `floating_glass` was active.
+    pub async fn cleanup_stale(&self) {
+        if self.glass_marker.exists() {
+            let _ = fs::remove_file(&self.glass_marker);
+            let _ = run_cmd(&["hyprctl".into(), "reload".into()]).await;
+            eprintln!("xreal-sense: restored Hyprland decoration from stale floating_glass marker");
+        }
+    }
+
+    /// Ensure `xreal-parallax` and optional `floating_glass` boost match `(cfg, connected)`.
+    pub async fn sync(&self, cfg: &ParallaxConfig, connected: bool) {
+        let should_run = cfg.enabled && connected;
+        let should_glass = should_run && cfg.floating_glass;
+
+        {
+            let mut guard = self.child.lock().await;
+            if should_run {
+                // Check if existing child is still alive
+                let alive = match guard.as_mut() {
+                    Some(c) => matches!(c.try_wait(), Ok(None)),
+                    None => false,
+                };
+                if !alive {
+                    match Command::new("xreal-parallax")
+                        .kill_on_drop(true)
+                        .spawn()
+                    {
+                        Ok(child) => {
+                            eprintln!("xreal-sense: started xreal-parallax (style={})", cfg.style);
+                            *guard = Some(child);
+                        }
+                        Err(e) => {
+                            eprintln!("xreal-sense: failed to start xreal-parallax: {e}");
+                            *guard = None;
+                        }
+                    }
+                }
+            } else if let Some(mut c) = guard.take() {
+                let _ = c.start_kill();
+                let _ = timeout(Duration::from_secs(1), c.wait()).await;
+                eprintln!("xreal-sense: stopped xreal-parallax");
+            }
+        }
+
+        self.sync_floating_glass(should_glass).await;
+    }
+
+    /// Stop `xreal-parallax` and restore Hyprland decoration cleanly on disconnect/shutdown.
+    pub async fn stop(&self) {
+        {
+            let mut guard = self.child.lock().await;
+            if let Some(mut c) = guard.take() {
+                let _ = c.start_kill();
+                let _ = timeout(Duration::from_secs(1), c.wait()).await;
+                eprintln!("xreal-sense: stopped xreal-parallax");
+            }
+        }
+        self.sync_floating_glass(false).await;
+    }
+
+    async fn sync_floating_glass(&self, want: bool) {
+        let currently = *self.glass_owned.lock().unwrap();
+        if want && !currently {
+            if run_cmd(&[
+                "hyprctl".into(),
+                "--batch".into(),
+                "keyword general:gaps_in 8; keyword general:gaps_out 18; keyword decoration:rounding 10; keyword decoration:inactive_opacity 0.90".into(),
+            ])
+            .await
+            {
+                *self.glass_owned.lock().unwrap() = true;
+                let _ = fs::write(&self.glass_marker, format!("{}\n", std::process::id()));
+                eprintln!("xreal-sense: enabled floating_glass Hyprland boost");
+            }
+        } else if !want && (currently || self.glass_marker.exists()) {
+            *self.glass_owned.lock().unwrap() = false;
+            if self.glass_marker.exists() {
+                let _ = fs::remove_file(&self.glass_marker);
+            }
+            if run_cmd(&["hyprctl".into(), "reload".into()]).await {
+                eprintln!("xreal-sense: restored Hyprland decoration (floating_glass off)");
+            }
+        }
+    }
+}
+
+impl Default for ParallaxManager {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+fn default_glass_marker_path() -> PathBuf {
+    if let Ok(rt) = env::var("XDG_RUNTIME_DIR") {
+        if !rt.is_empty() {
+            return PathBuf::from(rt).join("xreal-sense.glass-owned");
+        }
+    }
+    let uid = unsafe { libc::geteuid() };
+    PathBuf::from(format!("/tmp/xreal-sense-{uid}.glass-owned"))
 }
 
 // ---------------------------------------------------------------------------

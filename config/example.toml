@@ -60,3 +60,20 @@ laptop_source = "omarchy_asahi_mic"
 # Enable safe, allowlisted hardware settings over port 52999
 # (brightness, electrochromic dimming, color temp, ultrawide, stabilizer, 3D, auto shutdown, recenter).
 enabled = true
+
+[parallax]
+# Head-tracked 3D parallax desktop layer (`xreal-parallax`) on the XREAL display only.
+# Automatically pauses/exits when glasses are unplugged or disabled (0% idle overhead).
+enabled = false
+# Visual style: "wallpaper", "wallpaper_grid", "void_stars", or "cyber_grid"
+style = "wallpaper"
+# Head-tracking mode: "spring" (drift-free elastic return) or "anchor" (direct relative yaw/pitch)
+tracking = "spring"
+# Parallax depth multiplier (0.2..2.0)
+strength = 1.0
+# Render head-parallaxed cast drop-shadows beneath Hyprland tiled/floating windows
+tile_shadows = true
+# Opt-in subtle Hyprland gaps/rounding/inactive-translucency boost while active (restored on disable/unplug)
+floating_glass = false
+# Invert parallax direction
+invert = false

@@ -67,6 +67,20 @@ pub struct Profile {
     pub idle_inhibit: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub audio_follow_me: Option<bool>,
+
+    // Head-tracked 3D parallax desktop (`xreal-parallax`)
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub parallax_enabled: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub parallax_style: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub parallax_tracking: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub parallax_strength: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub parallax_tile_shadows: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub parallax_floating_glass: Option<bool>,
 }
 
 impl ProfileStore {
@@ -150,6 +164,12 @@ pub async fn capture_live_profile(
         laptop_screen_on: Some(cfg.actions.on_take_off.laptop_screen_on),
         idle_inhibit: Some(cfg.idle.inhibit_while_worn),
         audio_follow_me: Some(cfg.audio.follow_me),
+        parallax_enabled: Some(cfg.parallax.enabled),
+        parallax_style: Some(cfg.parallax.style.clone()),
+        parallax_tracking: Some(cfg.parallax.tracking.clone()),
+        parallax_strength: Some(cfg.parallax.strength),
+        parallax_tile_shadows: Some(cfg.parallax.tile_shadows),
+        parallax_floating_glass: Some(cfg.parallax.floating_glass),
     }
 }
 
@@ -280,6 +300,30 @@ pub async fn apply_profile(
         cfg.audio.follow_me = v;
         cfg_changed = true;
     }
+    if let Some(v) = profile.parallax_enabled {
+        cfg.parallax.enabled = v;
+        cfg_changed = true;
+    }
+    if let Some(ref v) = profile.parallax_style {
+        cfg.parallax.style = v.clone();
+        cfg_changed = true;
+    }
+    if let Some(ref v) = profile.parallax_tracking {
+        cfg.parallax.tracking = v.clone();
+        cfg_changed = true;
+    }
+    if let Some(v) = profile.parallax_strength {
+        cfg.parallax.strength = v.clamp(0.2, 2.0);
+        cfg_changed = true;
+    }
+    if let Some(v) = profile.parallax_tile_shadows {
+        cfg.parallax.tile_shadows = v;
+        cfg_changed = true;
+    }
+    if let Some(v) = profile.parallax_floating_glass {
+        cfg.parallax.floating_glass = v;
+        cfg_changed = true;
+    }
     if cfg_changed {
         cfg.save(cfg_path)?;
         applied.push("config".to_string());
@@ -360,6 +404,7 @@ mod tests {
                 laptop_screen_on: Some(true),
                 idle_inhibit: Some(true),
                 audio_follow_me: Some(true),
+                ..Default::default()
             },
         );
         let text = toml::to_string_pretty(&store).unwrap();
