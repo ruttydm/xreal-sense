@@ -1,0 +1,390 @@
+# XREAL 1S + `xreal-sense` — Research, Architecture Plan & Idea Exploration
+
+> **Status:** Planning & exploration document.
+> Sections 1–4 document verified hardware/protocol research and the core `xreal-sense` architecture.
+> Section 5 is an open menu of **suggestions only** (nothing there is scheduled or implemented unless explicitly chosen).
+
+---
+
+## 1. Hardware & Protocol Research
+
+### 1.1 XREAL 1S Hardware Overview (X1 Spatial Chip Generation)
+Unlike the older XREAL Air / Air 2 series (which streamed IMU data over custom USB HID endpoints), the **XREAL One / One Pro / 1S** family runs an on-glasses **X1 spatial chip** that handles 3DoF Anchor, Smooth Follow, Side View, and 21:9 / 32:9 Ultrawide modes directly on the glasses (~3 ms motion-to-photon latency).
+
+| Spec | XREAL 1S |
+| --- | --- |
+| USB ID | `3318:043e` ("XREAL 1S") |
+| Panels | Sony Micro-OLED, binocular `1920×1200` (up to 120 Hz in 16:10; 90 Hz in 21:9 `2560×1080`) |
+| FOV / Peak Brightness | `52°` FOV / `700 nits` |
+| Electrochromic Dimming | 3 electronic tint levels (`Lightest`, `Middle`, `Dimmest`) |
+| Audio | Open-ear "Sound by Bose" USB speakers + built-in USB mic |
+| Wear / Proximity Sensor | Capacitive touch/wear sensor embedded in the **right temple** (replaces Air's IR forehead sensor) |
+| Physical Buttons | 4 inputs: Top single, Bottom single ("X" / Mode), Front rocker (`+`), Back rocker (`-`) |
+| Optional Expansion | Snap-on XREAL Eye grayscale SLAM camera (adds 6DoF / video feed on port `52997`) |
+
+### 1.2 USB & Network Topology (Verified on This Machine)
+When plugged into the MacBook Pro M1 (Asahi Linux, `aarch64`), the glasses expose:
+- **HID interfaces:** `1-1:1.0` (`/dev/hidraw3`, root-only) and `1-1:1.8` (`/dev/hidraw4`, root-only)
+- **USB Audio:** speaker + mic (`1-1`)
+- **Two USB Ethernet links** via NetworkManager (interface names vary per plug/port; discover dynamically via `/sys/class/net/*/device` ancestor `idVendor == 3318`):
+  - `cdc_ncm` (`1-1:1.1`, e.g. `enu1i1`): host `169.254.2.10` ↔ glasses `169.254.2.1` *(preferred)*
+  - `cdc_ether` (`1-1:1.3`, e.g. `enu1i3`): host `169.254.1.10` ↔ glasses `169.254.1.1` *(fallback)*
+- **Note on Apple Silicon Asahi USB sysfs:** `xhci-hcd` creates `usb1`/`usb2` dynamically only while a device is attached, so `/sys/bus/usb/devices/` is completely empty when nothing is plugged in.
+
+### 1.3 Open TCP Services on the Glasses (`169.254.2.1` / `169.254.1.1`)
+From open-source prior art (`0xcaff/xr-tools`, `Skarian/one-xr`, `SamiMitwalli/One-Pro-IMU-Retriever-Demo`, `darrylhuffman/xreal-parallax`, `f1nal-b0ss/vr2xr-pc`):
+
+| Port | Purpose | Access Mode | Notes |
+| --- | --- | --- | --- |
+| `52996` | Metadata / timing records | Read-only | ~38-byte sync records (documented in community scans; not yet probed on 1S) |
+| `52997` | Camera feed | Read-only | Grayscale SLAM stream for optional XREAL Eye accessory |
+| `52998` | **IMU & Magnetometer telemetry** | **Read-only (no handshake, no root)** | Immediate ~1000–1400 Hz stream of fixed 134-byte framed packets |
+| `52999` | **Control & unsolicited events** | Read-only passive listen *or* opt-in RPC | Emits unsolicited button/state frames; accepts protobuf property read/write RPCs |
+
+### 1.4 Decoded Port `52998` Packet Format
+Cross-checking `0xcaff/xr-tools` (`packages/xreal_one_driver/src/proto/net/reports.rs`) and `Skarian/one-xr` (`OneXrReportMessageParser.kt`) against the real prefix captured from this XREAL 1S:
+
+```text
+Sample captured on 169.254.2.1:52998:
+28 36 00 00 00 80  f8 49 fe 00 00 00 00 00  36 1a b4 4e ca 00 00 00  da 2b ...
+^^^^^ ^^^^^^^^^^^  ^^^^^^^^^^^^^^^^^^^^^^^  ^^^^^^^^^^^^^^^^^^^^^^^  ^^^^^
+magic len = 128 B  device_id = 0x00fe49f8   ts_ns = 868.903721526 s  reserved_10
+```
+
+#### Outer Frame Header (6 bytes)
+| Frame Offset | Size | Encoding | Field |
+| --- | --- | --- | --- |
+| `0..2` | 2 B | Raw | Magic `[0x28, 0x36]` (alt older firmware: `[0x27, 0x36]`) |
+| `2..6` | 4 B | `u32` BE | Body length = `0x00000080` (`128` bytes → `134` bytes total) |
+
+#### 128-Byte Report Body (offsets relative to byte 6 of the frame)
+| Body Offset | Frame Offset | Size | Type (LE) | Field | Notes |
+| --- | --- | --- | --- | --- | --- |
+| `0x00..0x08` | `6..14` | 8 B | `u64` | `device_id` | Static session/device identifier (`0x00fe49f8` in sample) |
+| `0x08..0x10` | `14..22` | 8 B | `u64` | `hmd_time_nanos_device` | Monotonic glasses clock in nanoseconds (exact `dt` for fusion) |
+| `0x10..0x18` | `22..30` | 8 B | `u64` | `reserved_10` | Unknown — verify live whether static or dynamic |
+| `0x18..0x1c` | `30..34` | 4 B | `u32` | `report_type` | `0x0000000B` = IMU (gyro+accel), `0x00000004` = Magnetometer |
+| `0x1c..0x28` | `34..46` | 12 B | `3 × f32` | `gx, gy, gz` | Angular velocity (`rad/s`), valid when `report_type == 0x0B` |
+| `0x28..0x34` | `46..58` | 12 B | `3 × f32` | `ax, ay, az` | Linear acceleration (`m/s²`), valid when `report_type == 0x0B` |
+| `0x34..0x40` | `58..70` | 12 B | `3 × f32` | `mx, my, mz` | Magnetic field, valid when `report_type == 0x04` |
+| `0x40..0x44` | `70..74` | 4 B | `f32` | `temperature_c` | IMU die temperature (`°C`) |
+| `0x44` | `74` | 1 B | `u8` | `imu_id` | Sensor index |
+| `0x45..0x48` | `75..78` | 3 B | `[u8; 3]` | `frame_id` | Incrementing 24-bit frame counter |
+| `0x48..0x80` | `78..134` | 56 B | Raw | `tail` | Sensor marker (`00 40 1f 00 00 40`), metadata, footer; diff live for status/wear bits |
+
+> **Axis & mounting caveat to verify live:** `0xcaff/xr-tools` documents the sensor frame as `+X = Left, +Y = Up, +Z = Back` with `"accel_q_gyro": [0, 0, 0, 1]` (accel and gyro share the same die axes) and a ~36° pitch rotation between the IMU PCB and the optics (`target_q_right_display`). Meanwhile, `One-Pro-IMU-Retriever-Demo` / `one-xr` swap `ax`/`az` in their 2D complementary filter. A 10-second live still-vs-rotate capture on your XREAL 1S will nail down the exact axes, signs, and PCB tilt.
+
+### 1.5 Port `52999` Capabilities (Reference Only — Never Send Commands Without Opt-In)
+Same 6-byte framing (`magic: u16 BE`, `len: u32 BE`, body):
+
+- **Unsolicited inbound frames (strictly read-only passive listen):**
+  - `0x272e` — `KeyStateChangeMessage` (64 B): `key_type` (`1` = Bottom single, `2` = Front rocker, `3` = Back rocker, `4` = Top single), `key_state` (`1` = Down, `2` = Up), `hmd_time_nanos`.
+  - `0x278a`, `0x2766` — observed unsolicited in `one-xr` (`UNRESOLVED.md`); meaning unknown (worth passively logging while putting on/taking off the glasses to see if one carries capacitive temple proximity!).
+- **Read-only RPC queries (requires sending a request packet, does not mutate state):**
+  - `0x271f` — `GetConfig` (returns JSON with factory `gyro_bias_temp_data`, `accel_bias`, `target_q_right_display`, optics distortion/intrinsics)
+  - `0x271d` / `0x272d` / `0x2729` — SW version, DSP version, device ID
+  - `0x2718` — `ProximityIsEnable` (whether auto-sleep proximity is enabled, not necessarily live near/far state)
+  - `0x28a6` — `SpaceScreenGetEisEnable`
+- **State-changing control commands (opt-in only):**
+  - `0x271c` — Display brightness (`0..9`)
+  - `0x2727` — Electrochromic lens dimming (`0` = Lightest, `1` = Middle, `2` = Dimmest)
+  - `0x2822` — Display input mode (`0` = 2D Regular, `1` = 3D Side-by-Side)
+  - `0x2829` — Scene mode (`0` = ButtonsEnabled, `1` = ButtonsDisabled / host-intercepted)
+  - `0x2719` / `0x28a7` — Toggle proximity auto-sleep / EIS
+
+### 1.6 Proximity / Wear Sensor Reality
+- The XREAL One / 1S detects wearing via a **capacitive sensor in the right temple**, not an IR forehead sensor.
+- No open-source repo currently documents a live "worn/unworn" bit in port `52998`.
+- **Verification order:**
+  1. Check port `52998` unknown/trailing bytes (`0x10..0x18`, `0x48..0x80`) while touching/releasing the right temple.
+  2. Passively read port `52999` (0 bytes written) for unsolicited frames (`0x278a`, etc.) while putting on/taking off.
+  3. Optionally inspect `/dev/hidraw3` and `/dev/hidraw4` read-only using a udev rule (requires `sudo` from you):
+     ```udev
+     KERNEL=="hidraw*", ATTRS{idVendor}=="3318", ATTRS{idProduct}=="043e", MODE="0440", GROUP="plugdev", TAG+="uaccess"
+     ```
+  4. Use **motion-based worn detection with asymmetric hysteresis** as the default reliable fallback (or primary detector), keeping a clean hook to switch `source` to `"proximity"` if a hardware signal is confirmed.
+
+---
+
+## 2. Local Machine & Ecosystem Inventory (Verified on This MacBook Pro M1)
+
+This machine has an unusually rich set of local sensors and desktop hooks that pair well with the XREAL 1S:
+
+### 2.1 Apple Silicon Asahi IIO Sensors (`/sys/bus/iio/devices/`)
+| Sysfs Device | Sensor | Exposed Attributes | Potential Synergy |
+| --- | --- | --- | --- |
+| `iio:device0` (`aop-sensors-als`) | Ambient Light + **True Tone** | `in_illuminance_input`, **`in_colortemp_input`** | Room lux → XREAL brightness/dimmer; color temp → `hyprsunset` white-point matching |
+| `iio:device1` (`aop-sensors-devmotion6`) | Laptop 6-DOF orientation | `in_rot_quaternion_raw` | Relative head-to-laptop alignment |
+| `iio:device2` (`aop-sensors-las`) | **Lid Angle Sensor** | `in_angl_raw`, `in_angl_scale` | Smart clamshell mode + lid-inhibit integration |
+| `iio:device3` (`aop-sensors-als-temp`) | ALS temperature | `in_temp_input` | Ambient thermal telemetry |
+| `iio:device4` & `5` (`accel`, `gyro`) | **Laptop 6-DOF IMU** | `in_accel_*`, `in_anglvel_*` | Differential IMU (`glasses - laptop`) for travel-proof worn detection on trains/planes |
+
+### 2.2 Desktop, Window Manager & Media Stack
+- **Compositor:** Hyprland `0.57.2` (`dwindle` layout active; native `scrolling` layout, `cursor:zoom_factor`, `decoration:screen_shader`, `hyprctl clients/monitors/dispatch`, and `socket2` event stream available).
+- **Color temperature:** `/usr/bin/hyprsunset` installed.
+- **Audio:** PipeWire with `libpipewire-module-filter-chain.so` installed (`wpctl`, `pw-cli`, `omarchy audio output/input/source` helpers).
+- **Media control:** `playerctl` is **not** installed, but `busctl --user` sees active MPRIS2 players (`org.mpris.MediaPlayer2.*`, e.g., Vivaldi), so MPRIS pause works out of the box with zero extra packages (and automatically uses `playerctl` if installed later).
+- **Dictation:** `omarchy dictation superwhisper <start|stop|toggle>` (and `hex` / `voxtype`) + `wtype` + `wl-copy` installed.
+- **System / Power:** `omarchy system lock`, `omarchy system wake`, `omarchy system lid inhibit`, `omarchy notification send/dismiss`, `omarchy-appearance-auto.service`.
+- **Existing XREAL pieces:**
+  - `~/.local/bin/xreal` (display status JSON, `connected`/`disconnected`, `laptop`, `mirror`, `scale`, `rate`, `auto`; state in `~/.local/state/xreal/`).
+  - `~/.config/omarchy/plugins/ruttydm.xreal/` (Quickshell bar widget calling `xreal`; previewable with `omarchy agent look plugin`, reloaded via `omarchy restart shell`).
+  - `~/.config/hypr/monitors.lua` (`desc:Nreal XREAL 1S`, `highrr`, `auto-right`, saved scale `1.25`).
+  - `systemctl --user` environment already exports `PATH`, `WAYLAND_DISPLAY`, `HYPRLAND_INSTANCE_SIGNATURE`, `DBUS_SESSION_BUS_ADDRESS`, `XDG_RUNTIME_DIR`.
+
+---
+
+## 3. Core `xreal-sense` Architecture Plan
+
+Design principle: keep `xreal-sense` as a **tiny, low-latency core sensor hub** (~3 MB RSS, 0% idle CPU) with a clean versioned Unix socket API so every future feature can live either as an opt-in module or an independent lightweight consumer.
+
+### 3.1 Core Components
+1. **Event-driven discovery (`NETLINK_ROUTE` + sysfs):**
+   - Parks in `epoll` on `RTMGRP_LINK | RTMGRP_IPV4_IFADDR` (no root) with **0% CPU** when unplugged.
+   - On plug-in, matches `/sys/class/net/*/device` ancestor `idVendor == 3318`, prefers `cdc_ncm` over `cdc_ether`, binds local IPv4 (`169.254.2.10:0`) so routing stays deterministic without `CAP_NET_RAW`, connects to `peer:52998`, and auto-reconnects on transient stalls or replugs.
+2. **Protocol parser & sensor fusion:**
+   - Resynchronizing framer for `0x2836`/`0x2736` + 4-byte BE length `0x00000080` + 128-byte body.
+   - 6-DOF Madgwick AHRS driven by exact `hmd_time_nanos` deltas, gravity-snapped on first sample, with online stationary gyro-bias tracking (ZUPT) and recentering. (Extensible to 9-DOF with magnetometer or temperature-compensated bias curve.)
+3. **Worn detector (with hysteresis):**
+   - 1-second sliding window (20 × 50 ms buckets) tracking 3D gyro RMS, accel std-dev, and **net integrated angular excursion** (filters out high-frequency desk typing vibrations because alternating impulses integrate to ~0°).
+   - Asymmetric hysteresis: fast put-on (~0.6 s sustained motion), deliberate take-off (~5 s continuous dead-stillness; faster if upside down).
+   - Plugging in while sitting on a desk settles `unknown → not_worn` **without** firing take-off lock; unplugging resets state **without** firing take-off lock (`xreal disconnected` handles unplug).
+4. **Desktop actions (configurable in `~/.config/xreal-sense/config.toml`):**
+   - On take-off: pause media (`playerctl` → `busctl` MPRIS2 fallback) → `xreal laptop on` → `omarchy system lock`.
+   - On put-on: `xreal laptop off` if `~/.local/state/xreal/auto == on` and `internal-monitor-mirror` is off.
+5. **NDJSON Unix Socket (`$XDG_RUNTIME_DIR/xreal-sense.sock`, `v: 1`):**
+   - Instant `state` snapshot on connect; throttled state stream (default 30 Hz, skipped when 0 listeners) + immediate `event` lines (`connected`, `disconnected`, `worn_changed`, `recentered`, `actions_executed`, and future `button`, `gesture`).
+   - Bidirectional commands: `status`, `subscribe { rate_hz, events_only }`, `recenter`, `recalibrate` (and future opt-in `control` commands).
+6. **CLI & Systemd User Service:**
+   - `xreal-sense daemon | status | watch | recenter | recalibrate | config | probe`
+   - `xreal-sense.service` (`PartOf=graphical-session.target`, `MemoryMax=32M`).
+7. **Bar Widget Integration:**
+   - `xreal status` gains `worn` and `wornSource` (existing fields unchanged, graceful `"offline"` fallback).
+   - `ruttydm.xreal` displays worn badge in popup header + worn state in tooltip, subscribing to `xreal-sense watch --events-only` while connected.
+
+---
+
+## 4. Live Verification Results (XREAL 1S `3318:043e`, fw `1.9.1.20260914175625`)
+
+Verified directly on hardware via `xreal-sense probe --sniff-control` and targeted live captures:
+1. **Port `52998` stream:** `1,399.3 Hz` total with **0 dropped bytes** (`999.7 Hz` `0x0B` IMU + `399.8 Hz` `0x04` Magnetometer + `36–42 °C` die temp). `tail[0x48..0x80]` carries no wear/proximity bit.
+2. **Coordinate frame (RDF):** upright armchair `accel = [-0.105, -9.495, -2.100] m/s²`; reclined back `accel = [-0.236, -9.356, +2.702] m/s²`. Matches right-handed RDF (`+X = Right`, `+Y = Down`, `+Z = Forward`); transformed by `SO(3)` `[x, -y, -z]` into `+Y = Up` head frame.
+3. **Built-in proximity query (`0x273c` / `NRProximityGetWearingState`):** accepted by firmware `1.9.1.20260914175625` (whereas `GetValue`/`GetThreshold` returned error `5004`), but stayed latched at `1` both while resting on an armchair and after putting the glasses back on. Passive `52999` only emitted `0x278a` temperature notifications (~10 s / 20 s).
+4. **Motion-based worn separation (~34×):**
+   - **Armchair rest (54 s):** 50 ms-averaged gyro RMS = `0.00035–0.00085 rad/s` (raw 1 kHz = `0.0022–0.0029`), `accel_std = 0.030–0.032 m/s²`.
+   - **Calmly worn in reclined chair:** 50 ms-averaged gyro RMS = `~0.007–0.017 rad/s` (quietest 50 ms bucket `0.00240`), `accel_std = 0.048–0.084 m/s²`.
+   - Default thresholds set cleanly in the gap (`still_gyro_rms = 0.0022`, `still_accel_std = 0.045`, `still_angle_excursion_deg = 0.18`).
+
+### Notable Community References
+- [`kevindurb/xreal-linux`](https://github.com/kevindurb/xreal-linux) — XREAL 1S (`3318:043e`, `bcdDevice 4.09`) SteamVR driver, axis map, and full decoded XREAL message-ID catalog.
+- [`0xcaff/xr-tools`](https://github.com/0xcaff/xr-tools) — Rust `xreal_one_driver` + `xreal_one_ctl` (`52998`/`52999` + Eye camera).
+- [`Skarian/one-xr`](https://github.com/Skarian/one-xr) — Android Kotlin reference parser and control protocol tests.
+- [`wheaney/XRLinuxDriver`](https://github.com/wheaney/XRLinuxDriver) + [`wheaney/breezy-desktop`](https://github.com/wheaney/breezy-desktop) — Linux XR driver & virtual multi-monitor workspace (GNOME/KDE/SteamOS).
+- [`pocket-xr/pocket-xr`](https://github.com/pocket-xr/pocket-xr) — Open-source spatial desktop (Android/Windows/Steam Deck, community-tested on XREAL 1S).
+
+---
+
+## 5. Idea Exploration — What Else Is Possible (Suggestions Only)
+
+Everything below is strictly a **menu of ideas** grounded in the real sensors and APIs verified above. Each notes whether it stays **read-only** or requires **opt-in `52999` writes**.
+
+### 5.1 Presence, Power & Hardware Ergonomics
+
+#### 1. Smart Idle Inhibit While Worn *(Read-only)*
+- **Idea:** Hold a Wayland/systemd idle inhibitor (`systemd-inhibit` or Hyprland idle hook) while `worn == true`, even when you're reading a long doc or watching a talk for 20 minutes without touching keyboard or mouse. Release it immediately on take-off (or lock right away).
+- **Why it's great:** Eliminates the annoyance of screen lock firing mid-read while still locking the moment you take the glasses off.
+
+#### 2. Audio "Follow-Me" Routing *(Read-only)*
+- **Idea:** On `put_on`, switch default PipeWire sink (and optionally mic) to the glasses' Bose speakers (`omarchy audio output set default`); on `take_off`, switch back to laptop speakers — while respecting Bluetooth headphones if connected.
+- **Caveat:** Easy to make conditional ("only switch if current sink is laptop speakers or XREAL, never override headphones").
+
+#### 3. Lid-Angle Clamshell Mode *(Read-only)*
+- **Idea:** Pair `worn` state with the MacBook's `aop-sensors-las` lid-angle sensor and `omarchy system lid inhibit`:
+  - Closing the lid while `worn == true` keeps the machine awake in true glasses-only clamshell mode.
+  - Taking the glasses off while the lid is closed immediately releases the inhibit, locks, and allows suspend.
+
+#### 4. Travel-Proof Differential-IMU Worn Detection *(Read-only)*
+- **Idea:** On a train, plane, or bus, vehicle vibration defeats single-IMU stillness detection. Sample the MacBook's own `aop-sensors-gyro` / `aop-sensors-accel` at ~20–50 Hz and compare against the glasses' IMU:
+  - Glasses resting on the tray table share the laptop's vibration/acceleration profile (`|glasses - laptop| ≈ 0`).
+  - Glasses on your head move independently of the laptop chassis.
+
+#### 5. Optical 20-20-20 Eye-Break Coach *(Read-only, enhanced with opt-in `52999` dimmer)*
+- **Idea:** Track continuous worn time and die temperature (`temperature_c`). Every 20 minutes, send a subtle `omarchy notification send` ("20-20-20 break: look into the distance for 20s").
+- **With opt-in `52999`:** automatically drop electrochromic tint to `Lightest` for 20 seconds (or fade screen opacity slightly) so you can literally see straight through the lenses across the room, then restore tint!
+
+#### 6. Neck-Posture & "Tunnel Vision" Ergonomics Coach *(Read-only)*
+- **Idea:** Gravity gives continuous absolute pitch and roll. If you crane your neck downward (`pitch < -20°`) or keep your neck twisted to one side of a 21:9 workspace for >15 minutes straight, surface a gentle reminder and optional daily posture/wear-time stats in the bar popup.
+
+---
+
+### 5.2 Spatial Hyprland & Window Management
+
+Because the X1 chip already handles 3 ms 3DoF Anchor/Follow natively, the biggest win on Linux is coupling **head pose** with **Hyprland's scriptable tiling WM**.
+
+#### 7. Self-Calibrating Look-to-Focus (21:9 / 32:9 Anchor Mode) *(Read-only)*
+- **Idea:** Map relative head yaw across the tiled windows on the XREAL monitor (`hyprctl clients -j`) to focus the window you're looking at.
+- **Solving the yaw-drift problem cleanly:**
+  1. Watch passive `52999` (`0x272e`) for X-button long-presses so `xreal-sense` auto-recenters whenever you recenter the glasses' Anchor display.
+  2. Optionally fuse the magnetometer (`0x04`) and/or a learned temperature-bias table.
+  3. **Self-calibration from Hyprland `socket2`:** every time you click or type in a window centered at screen coordinate `X`, use `(current_yaw ↔ X)` as a gentle online observation to cancel yaw drift *and* automatically learn the virtual screen's exact angular span!
+- **Two interaction styles:**
+  - *Dwell-to-focus:* focus follows gaze after ~250 ms dwell (with hysteresis near window borders).
+  - *Gaze-on-demand (recommended):* hold/tap a hotkey (or start typing after a clear head turn) to jump focus to the looked-at column — zero accidental focus steals when glancing at a log or chat!
+
+#### 8. "MAGIC" Gaze-Warp Cursor *(Read-only)*
+- **Idea:** Classic HCI technique that avoids the fatigue of pure head-mouse control: when you turn your head to another column on a 2560+ px desktop and touch the trackpad (or tap a hotkey), warp the cursor (`hyprctl dispatch movecursor`) to the center of the looked-at window, then let the trackpad do pixel-accurate pointing.
+
+#### 9. Head-Nudged Hyprland Scrolling Tape at 120 Hz *(Read-only)*
+- **Idea:** Instead of running 21:9 at 90 Hz (where edge columns sit near the blurrier edge of the 52° FOV), run crisp native **`1920×1200 @ 120 Hz`** with **Hyprland's native `scrolling` layout** (infinite horizontal ribbon of windows, active column centered in the optical sweet spot).
+- **Spatial trigger:** Hold a modifier key (or glance sharply past ±25° and return) to glide the ribbon left/right so the next column slides cleanly into dead-center view — infinite virtual monitors with zero neck strain and maximum sharpness.
+
+#### 10. Foveated Focus Spotlight *(Read-only)*
+- **Idea:** Pair look-to-focus with Hyprland's `dim_inactive` / `inactive_opacity` (or a custom `decoration:screen_shader` spotlight driven by head yaw) so whichever column you're currently facing stays crisp at 100% brightness while peripheral columns subtly soften — great for reducing Micro-OLED glare in 21:9.
+
+#### 11. Glance-Up AR HUD & Glance-Down Scratchpad *(Read-only)*
+- **Idea:** Build a tiny Quickshell layer-shell overlay triggered by head pitch (with dwell + hysteresis so normal head motion doesn't misfire):
+  - **Auto-hide top bar** while coding to reclaim precious vertical pixels on 1080p/1200p; **glance sharply up** (`pitch > +18°` for 250 ms) → HUD drops in showing clock, battery, Wi-Fi, active coding agents, and unread notifications.
+  - **Glance sharply down** (`pitch < -24°` + optional modifier) → summon a Hyprland `special:scratchpad` (notes, terminal, T3 Code / agent queue), auto-dismissing when you look back up.
+
+#### 12. "Lean-In" Quick Zoom *(Read-only)*
+- **Idea:** Trigger `hyprctl keyword cursor:zoom_factor 1.6` centered on the looked-at region (via hotkey, temple button, or subtle forward-nod gesture) to inspect dense code diffs, tiny UI details, or diagrams without changing display scale, then snap back to `1.0`.
+
+---
+
+### 5.3 Agentic & Hands-Free Developer Workflows
+
+Tailored directly to your Omarchy + Superwhisper + multi-agent terminal setup:
+
+#### 13. Spatial Multi-Agent Cockpit *(Read-only, optional spatial audio)*
+- **Idea:** Pin coding agents across your 21:9 Anchor workspace (e.g., Left = Agent A, Center = Editor, Right = Agent B).
+  - When an agent finishes or blocks on approval, flash a subtle accent border or directional cue on its column.
+  - Look at that column + tap a key/button → focus jumps there, and hold the temple button to speak your next instruction via `omarchy dictation superwhisper` without touching the keyboard.
+
+#### 14. Temple-Button Push-to-Talk & Quick Actions *(Passive `52999` if emitted, else opt-in `0x2829`)*
+- **Idea:** Map the 4 hardware button events (`0x272e` Down/Up):
+  - **Hold:** Push-to-talk dictation (`omarchy dictation superwhisper start` on `Down`, `stop` on `Up`).
+  - **Tap:** Toggle mic mute (`omarchy audio input mute`), recenter look-to-focus, or cycle workspaces.
+  - **Long-press:** Recenter Anchor sync or trigger quick screenshot/capture.
+
+#### 15. Reclined / Couch PR & Doc Review Mode *(Read-only)*
+- **Idea:** Lean back away from the laptop completely:
+  - Subtle pitch-tilt (armed by a button or toggle) smoothly scrolls pages/diffs (`wtype` or virtual scroll) at speed proportional to tilt angle.
+  - Deliberate quick head-shake dismisses a notification (`omarchy notification dismiss`); nod confirms/advances.
+  - Temple button + Superwhisper dictates review comments.
+
+#### 16. Instant Privacy Blackout / Blur on Glance-Away *(Read-only)*
+- **Idea:** Useful in cafés, planes, or offices: if someone walks up and you turn your head >50° away (or lift the glasses slightly before the 5 s take-off lock fires), immediately hide sensitive windows or apply a privacy blur shader on the laptop display (if on) / pause screen sharing.
+
+---
+
+### 5.4 Optics, Environment & Color Science
+
+#### 17. True Tone White-Point Sync for AR Micro-OLEDs *(Read-only!)*
+- **Idea:** Your MacBook M1's `aop-sensors-als` exposes live ambient **`in_colortemp_input` (Kelvin)**, and `hyprsunset` is already installed. Smoothly steer the XREAL display's color temperature to track room lighting (warm café vs cool daylight) so the floating virtual screen blends naturally over the translucent lenses with less eye fatigue.
+
+#### 18. MacBook ALS → Auto-Brightness & Auto-Electrochromic Dimming *(Opt-in `52999` writes)*
+- **Idea:** Read `aop-sensors-als` (`in_illuminance_input`, lux) to drive XREAL brightness (`0x271c`, `0..9`) and 3-step lens tint (`0x2727`):
+  - Bright window / outdoor shade → bump OLED brightness + switch tint to `Dimmest`.
+  - Dim room at night → drop brightness + `Lightest` or `Middle` tint.
+  - Also expose manual brightness slider + 3-way tint picker directly in the `ruttydm.xreal` bar popup and wire Hyprland brightness keys when the glasses are focused.
+
+#### 19. "Reality Peek" Auto-Transparency *(Opt-in `52999` writes)*
+- **Idea:** When working in `Dimmest` tint (dark sunglasses mode for deep contrast), looking sharply down at your MacBook keyboard/desk (`pitch < -30°`) or turning far away from the anchored screen (`|yaw| > 45°`) temporarily drops electrochromic tint to `Lightest` (clear glass) so you can see the real world immediately, then restores `Dimmest` when you look back at your workspace.
+
+#### 20. Deep Focus Mode Tied to Lens Tint *(Opt-in `52999` or bar toggle)*
+- **Idea:** One toggle in the bar widget (or switching tint to `Dimmest`): darkens the electrochromic lenses, enables Do-Not-Disturb notifications, dims/disables the laptop screen, and optionally starts focus audio — physical sensory isolation in one click.
+
+#### 21. Custom Micro-OLED Anti-Halation Shader *(Read-only)*
+- **Idea:** Birdbath optics can show faint haloing around pure `#FFFFFF` UI chrome or bright screen edges. Apply a lightweight Hyprland `decoration:screen_shader` only when the XREAL monitor is active (subtle edge soft-vignette, gentle peak-white rolloff, or monochrome/amber late-night reading filter).
+
+---
+
+### 5.5 Spatial Audio, Media & Ecosystem Bridges
+
+#### 22. Head-Tracked Spatial Audio via PipeWire HRTF *(Read-only)*
+- **Idea:** PipeWire's `libpipewire-module-filter-chain.so` supports SOFA/HRIR binaural spatialization (`libmysofa`). Feeding live `xreal-sense` yaw/pitch into the filter chain lets you:
+  - **Anchor app audio to its Hyprland window position:** a video/meeting/music player tiled on the left column of your 21:9 Anchor screen stays audibly fixed on your left as you turn your head!
+  - **Directional notifications & agent chimes:** a subtle sound cue comes from the left/right depending on which column/workspace an agent or chat notification fired in.
+- **Caveat:** Requires `libmysofa` + a SOFA HRIR file and a tiny PipeWire parameter-update bridge (higher effort, very high "wow" factor).
+
+#### 23. OpenTrack UDP Bridge (`127.0.0.1:4242`) + 3D Cinema Mode *(Read-only; SBS toggle opt-in `52999`)*
+- **Idea:** A ~50-line sidecar subscribing to `xreal-sense.sock` at 120 Hz and emitting standard 6-double OpenTrack UDP packets. Instantly unlocks:
+  - 3DoF head tracking in Linux flight/space/driving sims (native or Proton TrackIR games).
+  - **`xrdome`** stereoscopic VR180 / 3D movie playback, paired with a one-click 2D↔3D Side-by-Side (`0x2822`) toggle in the bar widget.
+
+#### 24. On-Host Temperature-Compensated Drift Calibration *(Read-only)*
+- **Idea:** XREAL's factory config uses a gyro-bias-vs-temperature lookup table. Even without querying `0x271f`, `xreal-sense` can silently record stationary ZUPT bias samples tagged with `temperature_c` into `~/.local/state/xreal-sense/bias_curve.json`. Over a few sessions, the daemon builds a personal thermal bias curve for your exact headset, cutting cold-start yaw drift sharply.
+
+#### 25. Presentation Teleprompter / Laser Pointer *(Read-only)*
+- **Idea:** While screen-sharing or presenting: pin a small transparent Quickshell teleprompter/speaker-notes overlay in Follow mode (always softly visible in your upper view while only your slides go to the audience), or map head pitch/yaw to a smooth on-screen laser pointer when holding a hotkey.
+
+#### 26. Future Hardware Hook: XREAL Eye Camera *(If You Ever Add It)*
+- **Idea:** `0xcaff/xr-tools` exposes port `52997` / UVC activation for the snap-on grayscale camera, which would open up true 6DoF lean-in zoom, "someone approached my desk" presence alerts in `Dimmest` mode, and quick QR/document capture.
+
+---
+
+### 5.6 Netrunner / Cyberdeck Concepts *(Suggestions Only)*
+
+Cyberpunk / Kiroshi-optics-style workflows built strictly on real hardware and software already present on this machine (Micro-OLED birdbath optics, 1000 Hz IMU, Quickshell, Hyprland shaders/zoom, PipeWire HRTF, Tailscale, Superwhisper, and Asahi M1 sensors):
+
+#### 27. True Floating Hologram Mode ("Zero-Rectangle AR") *(Read-only; pairs with opt-in `Lightest` tint)*
+- **Idea:** On Sony Micro-OLED birdbath optics, pure `#000000` pixels emit **zero light** and are optically transparent.
+- Pair a dedicated **"Holo" Omarchy theme** (`#000000` wallpaper, `#000000` terminal & Quickshell backgrounds, crisp phosphor cyan/amber/red text, razor-thin glowing window borders) with electrochromic tint set to `Lightest`.
+- The monitor rectangle disappears completely — terminals, agent streams, and HUD widgets float as translucent glowing holograms suspended in the physical room. Flip tint to `Dimmest` for instant blackout monitor mode.
+
+#### 28. Quickhack Radial Wheel (Zero-Drift Gaze Flick) *(Read-only)*
+- **Idea:** Hold a single modifier key (or temple button) → a Quickshell radial command wheel appears centered in your vision with context-aware slices depending on the focused app (terminal, editor, browser, or coding agent):
+  - Flick your head ~8° toward a slice (*Up = Dictate / Prompt*, *Right = Send to Agent*, *Down = Kill / Dismiss*, *Left = Peek / Switch Workspace*) and release.
+- **Why it's reliable:** Because it uses **relative angular flick** (`Δyaw, Δpitch`) from trigger-press, it suffers **zero yaw drift** and works identically in both Anchor and Follow mode.
+
+#### 29. Kiroshi Scanner (Optic Zoom + Tactical Telemetry HUD) *(Read-only)*
+- **Glance-Up Tactical HUD:** Hide the bar completely during normal work; glance sharply up (`pitch > +18°`) → a translucent Quickshell telemetry strip drops into view showing live Tailscale mesh peers & latencies, active coding agents & quota (`omarchy agent usage`), CPU/thermals, glasses die temperature, and unread `ntfy` pushes.
+- **Optic Zoom:** Hold a trigger/temple button → animated Hyprland `cursor:zoom_factor` zoom + subtle scanline/vignette `decoration:screen_shader` + center reticle for inspecting dense logs, hex dumps, or diffs.
+
+#### 30. Spatial Agent Swarm Deck ("Look + Speak Neural Link") *(Read-only + optional PipeWire HRTF / temple PTT)*
+- **Idea:** Use a 21:9 (or 32:9) Anchor screen as a multi-agent command ring with running agents and remote hosts (T3 Code, Claude/Codex, remote SSH boxes, homelab nodes) tiled across spatial sectors.
+  - When an agent finishes or hits a permission prompt, PipeWire HRTF plays a subtle directional chime from that sector's exact physical angle in your Bose open-ear speakers.
+  - Turn your head to that column (Look-to-Focus highlights its border), hold a temple button → dictate your next instruction via `omarchy dictation superwhisper`, release → sent, completely hands-free.
+
+#### 31. "Jack Out" Dead-Man's Switch & Black-ICE Privacy *(Read-only; Reality Peek uses opt-in `52999` dimmer)*
+- **Physical Jack-Out:** Taking the glasses off *or* yanking the USB-C cable triggers a configurable security teardown: drop SSH keys (`ssh-add -D`), clear the Wayland clipboard (`wl-copy --clear`), mute the mic (`omarchy audio input mute`), and lock (`omarchy system lock`).
+- **Invisible Public Screen + Reality Peek:** With `xreal laptop off`, nobody nearby can see a single pixel. Turning >45° toward someone walking up immediately snaps electrochromic tint to `Lightest` for natural eye contact while your workspace remains invisible to them.
+
+#### 32. Headless Backpack Cyberdeck (Closed-Lid Run) *(Read-only)*
+- **Idea:** Combine `worn == true` with `aop-sensors-las` (MacBook lid angle) + `omarchy system lid inhibit`: shut the laptop lid, leave it closed on a table or tucked in a bag, and drive a floating 171" 21:9 Hyprland desktop using a compact Bluetooth keyboard (or pure voice + temple buttons), with differential-IMU worn detection (`XREAL IMU − MacBook IMU`) for trains/flights.
+
+#### 33. Live Peripheral Data Stream ("The Matrix Ticker") *(Read-only)*
+- **Idea:** Pin a 1-line `#000000`-background Quickshell strip along the very top or bottom edge of vision streaming live `journalctl` errors, Tailscale peers, CI/git state, or `ntfy` alerts — virtually invisible until you glance at it; quick head-shake dismisses the current alert (`omarchy notification dismiss`).
+
+#### 34. Kiroshi Glance-to-OCR & Peripheral Presence *(Future, requires snap-on XREAL Eye camera on port `52997`)*
+- **Glance-to-OCR:** Look at a physical IP address, serial number, QR code, or server rack label → tap hotkey → local M1 OCR copies it straight to `wl-copy` (or opens SSH).
+- **Peripheral Presence Alert:** While working in `Dimmest` blackout tint, lightweight local motion detection flashes a subtle corner HUD cue if someone approaches your desk.
+
+---
+
+### 5.7 Quick Comparison Matrix (Suggestions)
+
+| Idea | Needs `52999` Writes? | Effort | Daily Utility |
+| --- | --- | --- | --- |
+| Worn detection + lock/pause/laptop *(core deliverable)* | No | Low | Very High |
+| Smart idle inhibit while worn | No | Very Low | Very High |
+| Audio follow-me (Bose ↔ laptop) | No | Low | High |
+| Lid-angle clamshell / headless cyberdeck (`aop-sensors-las`) | No | Low | High |
+| True Tone white-point sync (`in_colortemp_input` + `hyprsunset`) | No | Low | High |
+| True Floating Hologram Mode (`#000000` Holo theme + `Lightest`) | Optional (tint) | Low | High / Cool |
+| "Jack Out" dead-man's switch (`ssh-add -D`, clipboard clear, lock) | No | Very Low | High |
+| Quickhack radial wheel (zero-drift gaze flick in Quickshell) | No | Medium | High / Cool |
+| Kiroshi scanner (optic zoom + glance-up tactical telemetry HUD) | No | Medium | High |
+| Self-calibrating Look-to-Focus + MAGIC gaze-warp (21:9 Anchor) | No | Medium | Very High |
+| Head-nudged Hyprland scrolling tape (120 Hz 16:10) | No | Medium | High |
+| Live peripheral data ticker (`#000000` Quickshell strip) | No | Low | Medium |
+| Spatial multi-agent cockpit + Superwhisper temple PTT | Passive check / opt-in | Medium | Very High |
+| Travel-proof differential IMU (`glasses - laptop`) | No | Medium | Medium (High if traveling) |
+| Bar brightness slider + 3-step electrochromic dimmer | **Yes (opt-in)** | Low | Very High |
+| MacBook ALS auto-brightness & auto-dimming | **Yes (opt-in)** | Low | High |
+| Reality Peek (auto-clear lenses on look-down / look-away) | **Yes (opt-in)** | Low | High |
+| 20-20-20 eye break (with auto-clear lenses) & posture coach | Optional | Low | Medium |
+| On-host thermal gyro-bias learning | No | Low | High (improves focus) |
+| OpenTrack UDP 4242 bridge + 3D SBS toggle | Optional (SBS) | Low | Niche / Fun |
+| PipeWire HRTF head-tracked spatial audio | No | High | Experimental / Awesome |
+| XREAL Eye glance-to-OCR & peripheral presence alert | Camera (`52997`) | High | Future (needs Eye hardware) |
