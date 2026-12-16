@@ -1,0 +1,20 @@
+[package]
+name = "xreal-sense"
+version = "0.1.0"
+edition = "2024"
+description = "Low-latency IMU sensor daemon and worn detector for XREAL 1S / One series glasses on Linux"
+license = "MIT"
+
+[dependencies]
+clap = { version = "4.5", features = ["derive"] }
+libc = "0.2"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+tokio = { version = "1.44", features = ["io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
+toml = "0.8"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = true
