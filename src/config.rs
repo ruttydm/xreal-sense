@@ -37,6 +37,10 @@ pub struct ParallaxConfig {
     pub floating_glass: bool,
     /// Invert parallax direction ("window into world" vs "floating canvas").
     pub invert: bool,
+    /// Subtle continuous animation (forward horizon glide, cosmic star drift, ambient dust).
+    pub animate: bool,
+    /// Animation speed multiplier (0.1..=2.0, default 0.5 = calm glide).
+    pub animation_speed: f64,
 }
 
 impl Default for ParallaxConfig {
@@ -49,6 +53,8 @@ impl Default for ParallaxConfig {
             tile_shadows: true,
             floating_glass: false,
             invert: false,
+            animate: true,
+            animation_speed: 0.5,
         }
     }
 }
@@ -399,6 +405,10 @@ impl AppConfig {
             "parallax.tile_shadows" => self.parallax.tile_shadows = parse_bool(value)?,
             "parallax.floating_glass" => self.parallax.floating_glass = parse_bool(value)?,
             "parallax.invert" => self.parallax.invert = parse_bool(value)?,
+            "parallax.animate" => self.parallax.animate = parse_bool(value)?,
+            "parallax.animation_speed" => {
+                self.parallax.animation_speed = parse_f64(value)?.clamp(0.1, 2.0)
+            }
             other => return Err(format!("unknown config key '{other}'")),
         }
         Ok(())
@@ -443,6 +453,8 @@ lock_screen = false
         cfg.set_key("parallax.tile_shadows", "false").unwrap();
         cfg.set_key("parallax.floating_glass", "true").unwrap();
         cfg.set_key("parallax.invert", "true").unwrap();
+        cfg.set_key("parallax.animate", "false").unwrap();
+        cfg.set_key("parallax.animation_speed", "0.8").unwrap();
         assert!(cfg.parallax.enabled);
         assert_eq!(cfg.parallax.style, "cyber_grid");
         assert_eq!(cfg.parallax.tracking, "anchor");
@@ -450,6 +462,8 @@ lock_screen = false
         assert!(!cfg.parallax.tile_shadows);
         assert!(cfg.parallax.floating_glass);
         assert!(cfg.parallax.invert);
+        assert!(!cfg.parallax.animate);
+        assert!((cfg.parallax.animation_speed - 0.8).abs() < 1e-9);
         assert!(cfg.set_key("parallax.style", "bogus").is_err());
         assert!(cfg.set_key("parallax.tracking", "bogus").is_err());
     }

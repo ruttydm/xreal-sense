@@ -77,3 +77,7 @@ tile_shadows = true
 floating_glass = false
 # Invert parallax direction
 invert = false
+# Subtle continuous animation (forward horizon glide, cosmic star drift, ambient dust)
+animate = true
+# Animation speed multiplier (0.1..2.0; 0.5 = calm glide)
+animation_speed = 0.5

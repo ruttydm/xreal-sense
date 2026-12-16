@@ -775,6 +775,15 @@ async fn cmd_profile(
                     if let Some(ref r) = p.rate {
                         chips.push(r.clone());
                     }
+                    if let Some(ref th) = p.omarchy_theme {
+                        chips.push(format!("theme {th}"));
+                    }
+                    if p.parallax_enabled == Some(true) {
+                        chips.push(format!(
+                            "3D {}",
+                            p.parallax_style.as_deref().unwrap_or("wallpaper")
+                        ));
+                    }
                     println!(
                         "{marker} {id:16} {:18} [{}]{}",
                         p.name,

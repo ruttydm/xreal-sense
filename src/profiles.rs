@@ -44,13 +44,15 @@ pub struct Profile {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub proximity_sleep: Option<bool>,
 
-    // Host display (`xreal`)
+    // Host display & Omarchy theme
     #[serde(skip_serializing_if = "Option::is_none")]
     pub scale: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub rate: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub laptop_auto: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub omarchy_theme: Option<String>,
 
     // `xreal-sense` automation
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -81,6 +83,10 @@ pub struct Profile {
     pub parallax_tile_shadows: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub parallax_floating_glass: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub parallax_animate: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub parallax_animation_speed: Option<f64>,
 }
 
 impl ProfileStore {
@@ -143,6 +149,7 @@ pub async fn capture_live_profile(
     glasses: Option<&GlassesState>,
 ) -> Profile {
     let (scale, rate, laptop_auto) = read_xreal_display_prefs().await;
+    let omarchy_theme = read_current_omarchy_theme();
     Profile {
         name,
         description,
@@ -157,6 +164,7 @@ pub async fn capture_live_profile(
         scale,
         rate,
         laptop_auto,
+        omarchy_theme,
         worn_enabled: Some(cfg.worn.enabled),
         off_delay_secs: Some(cfg.worn.off_delay_secs),
         lock_screen: Some(cfg.actions.on_take_off.lock_screen),
@@ -170,6 +178,8 @@ pub async fn capture_live_profile(
         parallax_strength: Some(cfg.parallax.strength),
         parallax_tile_shadows: Some(cfg.parallax.tile_shadows),
         parallax_floating_glass: Some(cfg.parallax.floating_glass),
+        parallax_animate: Some(cfg.parallax.animate),
+        parallax_animation_speed: Some(cfg.parallax.animation_speed),
     }
 }
 
@@ -269,6 +279,16 @@ pub async fn apply_profile(
             applied.push(format!("laptop_auto={arg}"));
         }
     }
+    if let Some(ref theme) = profile.omarchy_theme {
+        let cur_theme = read_current_omarchy_theme();
+        if !theme.is_empty() && cur_theme.as_deref() != Some(theme.as_str()) {
+            let _ = Command::new("omarchy")
+                .args(["theme", "set", theme])
+                .status()
+                .await;
+            applied.push(format!("omarchy_theme={theme}"));
+        }
+    }
 
     // 3. `xreal-sense` config updates (saved atomically; caller sends `reload_config` to daemon).
     let mut cfg_changed = false;
@@ -324,12 +344,36 @@ pub async fn apply_profile(
         cfg.parallax.floating_glass = v;
         cfg_changed = true;
     }
+    if let Some(v) = profile.parallax_animate {
+        cfg.parallax.animate = v;
+        cfg_changed = true;
+    }
+    if let Some(v) = profile.parallax_animation_speed {
+        cfg.parallax.animation_speed = v.clamp(0.1, 2.0);
+        cfg_changed = true;
+    }
     if cfg_changed {
         cfg.save(cfg_path)?;
         applied.push("config".to_string());
     }
 
     Ok(applied)
+}
+
+fn read_current_omarchy_theme() -> Option<String> {
+    let state_dir = env::var("XDG_STATE_HOME")
+        .ok()
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            let home = env::var("HOME").unwrap_or_else(|_| ".".to_string());
+            PathBuf::from(home).join(".local").join("state")
+        });
+    let path = state_dir.join("omarchy").join("current").join("theme.name");
+    fs::read_to_string(path)
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
 }
 
 async fn read_xreal_display_prefs() -> (Option<String>, Option<String>, Option<bool>) {
