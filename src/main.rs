@@ -8,8 +8,12 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::UnixStream;
 use tokio::time::timeout;
 use xreal_sense::config::AppConfig;
+use xreal_sense::control::{
+    AutoShutdown, DimmerMode, GlassesCommand, GlassesControlClient, GlassesState,
+};
 use xreal_sense::daemon::run_daemon;
 use xreal_sense::probe::{ProbeOptions, default_probe_port, run_probe};
+use xreal_sense::profiles::{ProfileStore, apply_profile, capture_live_profile, slugify_profile_id};
 
 #[derive(Parser)]
 #[command(
@@ -59,8 +63,21 @@ enum Commands {
     Recenter,
     /// Reset online gyro bias estimation on the running daemon
     Recalibrate,
-    /// Print effective configuration as TOML
-    Config,
+    /// Read or update configuration (`xreal-sense config [get|set]`)
+    Config {
+        #[command(subcommand)]
+        action: Option<ConfigCmd>,
+    },
+    /// Query or safely control XREAL 1S hardware settings over TCP port 52999
+    Glasses {
+        #[command(subcommand)]
+        action: GlassesCmd,
+    },
+    /// Manage named presets (optics, spatial mode, display & automation)
+    Profile {
+        #[command(subcommand)]
+        action: ProfileCmd,
+    },
     /// Read-only live diagnostic probe directly against the glasses' TCP stream
     Probe {
         /// Capture duration in seconds
@@ -81,9 +98,84 @@ enum Commands {
     },
 }
 
+#[derive(Subcommand)]
+enum ConfigCmd {
+    /// Print effective configuration as TOML (default) or JSON
+    Get {
+        /// Output JSON instead of TOML
+        #[arg(long)]
+        json: bool,
+    },
+    /// Update a config key, save config.toml, and hot-reload the running daemon
+    Set {
+        /// Dotted key (e.g. worn.off_delay_secs, idle.inhibit_while_worn, worn.preset)
+        key: String,
+        /// New value (boolean, number, or preset name)
+        value: String,
+    },
+}
+
+#[derive(Subcommand)]
+enum GlassesCmd {
+    /// Query live XREAL 1S hardware settings and device info over port 52999
+    Status {
+        /// Human-readable summary instead of JSON
+        #[arg(long, short = 'H')]
+        human: bool,
+        /// Pretty-print JSON output
+        #[arg(long)]
+        pretty: bool,
+    },
+    /// Set one allowlisted glasses hardware setting
+    Set {
+        /// Setting: brightness, dimmer, color-temp, ultrawide, stabilizer, mode-3d, auto-shutdown, proximity-sleep
+        setting: String,
+        /// Target value (e.g. 0..9, clear|shade|theater, 0..8, on|off, 30s|5m|10m|20m|1h|never)
+        value: String,
+    },
+    /// Recenter the glasses' X1 spatial screen and host relative pose
+    Recenter,
+}
+
+#[derive(Subcommand)]
+enum ProfileCmd {
+    /// List saved profiles
+    List {
+        /// Output JSON instead of a human-readable summary
+        #[arg(long)]
+        json: bool,
+    },
+    /// Capture current live glasses, display, and automation settings as a named profile
+    Save {
+        /// Display name for the profile (e.g. "Current", "Theater", "Deep Work")
+        name: String,
+        /// Optional short description
+        #[arg(long, short = 'd', default_value = "")]
+        description: String,
+        /// Optional explicit slug ID (default: derived from name)
+        #[arg(long)]
+        id: Option<String>,
+    },
+    /// Apply a saved profile (only writes changed hardware/display settings)
+    Apply {
+        /// Profile ID or name
+        id: String,
+    },
+    /// Delete a saved profile
+    Delete {
+        /// Profile ID
+        id: String,
+    },
+}
+
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> ExitCode {
     let cli = Cli::parse();
+
+    let cfg_path = cli
+        .config
+        .clone()
+        .unwrap_or_else(AppConfig::default_config_path);
 
     let mut cfg = match AppConfig::load(cli.config.as_deref()) {
         Ok(c) => c,
@@ -98,7 +190,7 @@ async fn main() -> ExitCode {
     let sock_path = cfg.resolved_socket_path();
 
     let res = match cli.command {
-        Commands::Daemon => run_daemon(cfg).await,
+        Commands::Daemon => run_daemon(cfg, cli.config).await,
         Commands::Status { human, pretty } => cmd_status(&sock_path, human, pretty).await,
         Commands::Watch {
             rate,
@@ -107,15 +199,9 @@ async fn main() -> ExitCode {
         } => cmd_watch(&sock_path, rate, events_only, human).await,
         Commands::Recenter => cmd_simple(&sock_path, "recenter").await,
         Commands::Recalibrate => cmd_simple(&sock_path, "recalibrate").await,
-        Commands::Config => {
-            match toml::to_string_pretty(&cfg) {
-                Ok(s) => {
-                    print!("{s}");
-                    Ok(())
-                }
-                Err(e) => Err(format!("Failed to serialize config: {e}")),
-            }
-        }
+        Commands::Config { action } => cmd_config(action, &mut cfg, &cfg_path, &sock_path).await,
+        Commands::Glasses { action } => cmd_glasses(action, &cfg, &sock_path).await,
+        Commands::Profile { action } => cmd_profile(action, &mut cfg, &cfg_path, &sock_path).await,
         Commands::Probe {
             duration,
             host,
@@ -292,6 +378,366 @@ async fn cmd_simple(sock_path: &PathBuf, cmd: &str) -> Result<(), String> {
         }
     }
     Err("Did not receive ack from daemon".to_string())
+}
+
+async fn try_notify_daemon(sock_path: &PathBuf, cmd: &str) -> bool {
+    let Ok(stream) = connect_daemon(sock_path).await else {
+        return false;
+    };
+    let (r, mut w) = stream.into_split();
+    let mut reader = BufReader::new(r);
+    let req = format!("{{\"cmd\":\"{cmd}\"}}\n");
+    if w.write_all(req.as_bytes()).await.is_err() {
+        return false;
+    }
+    let mut line = String::new();
+    for _ in 0..8 {
+        line.clear();
+        match timeout(Duration::from_secs(1), reader.read_line(&mut line)).await {
+            Ok(Ok(n)) if n > 0 => {
+                if let Ok(v) = serde_json::from_str::<serde_json::Value>(line.trim()) {
+                    if v["type"].as_str() == Some("ack") && v["cmd"].as_str() == Some(cmd) {
+                        return v["ok"].as_bool() == Some(true);
+                    }
+                }
+            }
+            _ => break,
+        }
+    }
+    false
+}
+
+async fn cmd_config(
+    action: Option<ConfigCmd>,
+    cfg: &mut AppConfig,
+    cfg_path: &std::path::Path,
+    sock_path: &PathBuf,
+) -> Result<(), String> {
+    match action {
+        None | Some(ConfigCmd::Get { json: false }) => {
+            let s = toml::to_string_pretty(cfg)
+                .map_err(|e| format!("Failed to serialize config: {e}"))?;
+            print!("{s}");
+            Ok(())
+        }
+        Some(ConfigCmd::Get { json: true }) => {
+            let s = serde_json::to_string(cfg)
+                .map_err(|e| format!("Failed to serialize config: {e}"))?;
+            println!("{s}");
+            Ok(())
+        }
+        Some(ConfigCmd::Set { key, value }) => {
+            cfg.set_key(&key, &value)?;
+            cfg.save(cfg_path)?;
+            let reloaded = try_notify_daemon(sock_path, "reload_config").await;
+            let out = serde_json::json!({
+                "ok": true,
+                "key": key,
+                "value": value,
+                "reloaded": reloaded,
+                "config": cfg,
+            });
+            println!("{out}");
+            Ok(())
+        }
+    }
+}
+
+fn parse_bool_arg(val: &str) -> Result<bool, String> {
+    match val.trim().to_ascii_lowercase().as_str() {
+        "true" | "1" | "on" | "yes" | "3d" | "sbs" => Ok(true),
+        "false" | "0" | "off" | "no" | "2d" => Ok(false),
+        _ => Err(format!("invalid boolean value '{val}'")),
+    }
+}
+
+async fn cmd_glasses(
+    action: GlassesCmd,
+    cfg: &AppConfig,
+    sock_path: &PathBuf,
+) -> Result<(), String> {
+    match action {
+        GlassesCmd::Status { human, pretty } => {
+            let state = match GlassesControlClient::connect_discovered().await {
+                Ok(mut client) => client.query_state().await,
+                Err(_) => GlassesState::default(),
+            };
+            if human {
+                print_human_glasses(&state);
+            } else if pretty {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&state).unwrap_or_else(|_| "{}".into())
+                );
+            } else {
+                println!(
+                    "{}",
+                    serde_json::to_string(&state).unwrap_or_else(|_| "{}".into())
+                );
+            }
+            Ok(())
+        }
+        GlassesCmd::Set { setting, value } => {
+            if !cfg.glasses_control.enabled {
+                return Err(
+                    "glasses_control is disabled in config.toml ([glasses_control] enabled = false)"
+                        .into(),
+                );
+            }
+            let key = setting.trim().to_ascii_lowercase();
+            let cmd = match key.as_str() {
+                "brightness" => {
+                    let v = value
+                        .trim()
+                        .parse::<u8>()
+                        .map_err(|_| format!("invalid brightness '{value}' (expected 0..=9)"))?;
+                    GlassesCommand::Brightness(v)
+                }
+                "dimmer" | "dimming" | "ec" => {
+                    let m = DimmerMode::parse_str(&value).ok_or_else(|| {
+                        format!("invalid dimmer '{value}' (expected clear, shade, theater, or 0..2)")
+                    })?;
+                    GlassesCommand::Dimmer(m)
+                }
+                "color-temp" | "color_temp" | "colortemp" => {
+                    let v = value
+                        .trim()
+                        .parse::<u8>()
+                        .map_err(|_| format!("invalid color-temp '{value}' (expected 0..=8)"))?;
+                    GlassesCommand::ColorTemp(v)
+                }
+                "ultrawide" | "ultra-wide" => GlassesCommand::UltraWide(parse_bool_arg(&value)?),
+                "stabilizer" | "eis" => GlassesCommand::Stabilizer(parse_bool_arg(&value)?),
+                "mode-3d" | "mode_3d" | "3d" => GlassesCommand::Mode3d(parse_bool_arg(&value)?),
+                "auto-shutdown" | "auto_shutdown" | "sleep" => {
+                    let l = AutoShutdown::parse_str(&value).ok_or_else(|| {
+                        format!(
+                            "invalid auto-shutdown '{value}' (expected 30s, 5m, 10m, 20m, 1h, or never)"
+                        )
+                    })?;
+                    GlassesCommand::AutoShutdown(l)
+                }
+                "proximity-sleep" | "proximity_sleep" | "proximity" => {
+                    GlassesCommand::ProximitySleep(parse_bool_arg(&value)?)
+                }
+                other => {
+                    return Err(format!(
+                        "unknown setting '{other}' (supported: brightness, dimmer, color-temp, ultrawide, stabilizer, mode-3d, auto-shutdown, proximity-sleep)"
+                    ));
+                }
+            };
+
+            let mut client = GlassesControlClient::connect_discovered().await?;
+            client.execute(cmd).await?;
+            let out = serde_json::json!({
+                "ok": true,
+                "setting": key,
+                "value": value,
+            });
+            println!("{out}");
+            Ok(())
+        }
+        GlassesCmd::Recenter => {
+            if !cfg.glasses_control.enabled {
+                return Err(
+                    "glasses_control is disabled in config.toml ([glasses_control] enabled = false)"
+                        .into(),
+                );
+            }
+            let mut client = GlassesControlClient::connect_discovered().await?;
+            client.execute(GlassesCommand::Recenter).await?;
+            let daemon_ok = try_notify_daemon(sock_path, "recenter").await;
+            let out = serde_json::json!({
+                "ok": true,
+                "cmd": "recenter",
+                "daemon_recentered": daemon_ok,
+            });
+            println!("{out}");
+            Ok(())
+        }
+    }
+}
+
+async fn cmd_profile(
+    action: ProfileCmd,
+    cfg: &mut AppConfig,
+    cfg_path: &std::path::Path,
+    sock_path: &PathBuf,
+) -> Result<(), String> {
+    let store_path = ProfileStore::default_path();
+    let mut store = ProfileStore::load(&store_path)?;
+
+    match action {
+        ProfileCmd::List { json } => {
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string(&store).unwrap_or_else(|_| "{}".into())
+                );
+            } else if store.profiles.is_empty() {
+                println!("No profiles saved yet. Save your live settings with:");
+                println!("  xreal-sense profile save \"Current\"");
+            } else {
+                for (id, p) in &store.profiles {
+                    let marker = if store.active.as_deref() == Some(id.as_str()) {
+                        "*"
+                    } else {
+                        " "
+                    };
+                    let mut chips = Vec::new();
+                    if let Some(b) = p.brightness {
+                        chips.push(format!("bri {b}/9"));
+                    }
+                    if let Some(d) = p.dimmer {
+                        chips.push(d.as_str().to_string());
+                    }
+                    if let Some(uw) = p.ultrawide {
+                        chips.push(if uw { "21:9".into() } else { "16:9".into() });
+                    }
+                    if let Some(st) = p.stabilizer {
+                        chips.push(if st { "stab on".into() } else { "stab off".into() });
+                    }
+                    if let Some(ref sc) = p.scale {
+                        chips.push(format!("{sc}x"));
+                    }
+                    if let Some(ref r) = p.rate {
+                        chips.push(r.clone());
+                    }
+                    println!(
+                        "{marker} {id:16} {:18} [{}]{}",
+                        p.name,
+                        chips.join(" · "),
+                        if p.description.is_empty() {
+                            String::new()
+                        } else {
+                            format!(" — {}", p.description)
+                        }
+                    );
+                }
+            }
+            Ok(())
+        }
+        ProfileCmd::Save {
+            name,
+            description,
+            id,
+        } => {
+            let slug = id
+                .map(|s| slugify_profile_id(&s))
+                .unwrap_or_else(|| slugify_profile_id(&name));
+            if slug.is_empty() {
+                return Err("profile name must contain at least one letter or digit".into());
+            }
+            let live_glasses = match GlassesControlClient::connect_discovered().await {
+                Ok(mut client) => Some(client.query_state().await),
+                Err(_) => None,
+            };
+            let profile =
+                capture_live_profile(name, description, cfg, live_glasses.as_ref()).await;
+            store.profiles.insert(slug.clone(), profile.clone());
+            store.active = Some(slug.clone());
+            store.save(&store_path)?;
+            let out = serde_json::json!({
+                "ok": true,
+                "id": slug,
+                "captured_glasses": live_glasses.is_some(),
+                "profile": profile,
+            });
+            println!("{out}");
+            Ok(())
+        }
+        ProfileCmd::Apply { id } => {
+            let resolved_id = if store.profiles.contains_key(&id) {
+                id
+            } else {
+                let target_slug = slugify_profile_id(&id);
+                store
+                    .profiles
+                    .iter()
+                    .find(|(k, p)| {
+                        **k == target_slug || p.name.eq_ignore_ascii_case(id.trim())
+                    })
+                    .map(|(k, _)| k.clone())
+                    .ok_or_else(|| format!("profile '{id}' not found"))?
+            };
+
+            let profile = store.profiles[&resolved_id].clone();
+            let applied = apply_profile(&profile, cfg, cfg_path).await?;
+            let reloaded = if applied.iter().any(|s| s == "config") {
+                try_notify_daemon(sock_path, "reload_config").await
+            } else {
+                false
+            };
+            store.active = Some(resolved_id.clone());
+            store.save(&store_path)?;
+            let out = serde_json::json!({
+                "ok": true,
+                "id": resolved_id,
+                "name": profile.name,
+                "applied": applied,
+                "reloaded": reloaded,
+            });
+            println!("{out}");
+            Ok(())
+        }
+        ProfileCmd::Delete { id } => {
+            if store.profiles.remove(&id).is_none() {
+                return Err(format!("profile '{id}' not found"));
+            }
+            if store.active.as_deref() == Some(id.as_str()) {
+                store.active = None;
+            }
+            store.save(&store_path)?;
+            let out = serde_json::json!({
+                "ok": true,
+                "deleted": id,
+            });
+            println!("{out}");
+            Ok(())
+        }
+    }
+}
+
+fn print_human_glasses(st: &GlassesState) {
+    if !st.connected {
+        println!("XREAL Glasses: disconnected");
+        return;
+    }
+    println!(
+        "Device       : {} (HW {}, ID {})",
+        st.product_name.as_deref().unwrap_or("XREAL"),
+        st.hw_version.as_deref().unwrap_or("?"),
+        st.serial_id.as_deref().unwrap_or("?"),
+    );
+    println!(
+        "Firmware     : SW {} | System {} | DSP {}",
+        st.sw_version.as_deref().unwrap_or("?"),
+        st.system_version.as_deref().unwrap_or("?"),
+        st.dsp_version.as_deref().unwrap_or("?"),
+    );
+    println!(
+        "Optics       : brightness={}/{} | dimmer={} (raw {}) | color_temp={}/{}",
+        st.brightness.map(|v| v.to_string()).unwrap_or_else(|| "?".into()),
+        st.brightness_levels.map(|v| (v.saturating_sub(1)).to_string()).unwrap_or_else(|| "9".into()),
+        st.dimmer.map(|d| d.as_str()).unwrap_or("?"),
+        st.dimmer_raw.map(|v| v.to_string()).unwrap_or_else(|| "?".into()),
+        st.color_temp.map(|v| v.to_string()).unwrap_or_else(|| "?".into()),
+        st.color_temp_levels.map(|v| (v.saturating_sub(1)).to_string()).unwrap_or_else(|| "8".into()),
+    );
+    println!(
+        "Spatial      : ultrawide={} | stabilizer={} | mode={}",
+        st.ultrawide.map(|b| if b { "on" } else { "off" }).unwrap_or("?"),
+        st.stabilizer.map(|b| if b { "on" } else { "off" }).unwrap_or("?"),
+        st.mode_3d.map(|b| if b { "3D SBS" } else { "2D" }).unwrap_or("?"),
+    );
+    println!(
+        "Power/Audio  : auto_shutdown={} | proximity_sleep={} | audio={} ({}%) | X1={:.1}°C",
+        st.auto_shutdown.map(|a| a.as_str()).unwrap_or("?"),
+        st.proximity_sleep.map(|b| if b { "on" } else { "off" }).unwrap_or("?"),
+        st.audio_protocol.as_deref().unwrap_or("?"),
+        st.amp_volume_pct.map(|v| v.to_string()).unwrap_or_else(|| "?".into()),
+        st.chip_temp_c.unwrap_or(0.0),
+    );
 }
 
 fn print_human_status(v: &serde_json::Value) {

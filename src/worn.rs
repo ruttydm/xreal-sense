@@ -119,6 +119,14 @@ impl WornDetector {
         self.last_time_ns = None;
     }
 
+    pub fn update_config(&mut self, cfg: WornConfig) {
+        self.cfg = cfg;
+        if !self.cfg.enabled {
+            self.still_secs = 0.0;
+            self.move_secs = 0.0;
+        }
+    }
+
     pub fn snapshot(&self) -> WornSnapshot {
         WornSnapshot {
             state: self.state,

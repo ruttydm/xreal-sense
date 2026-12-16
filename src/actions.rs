@@ -20,7 +20,7 @@ const CMD_TIMEOUT: Duration = Duration::from_secs(5);
 // ---------------------------------------------------------------------------
 
 pub struct IdleManager {
-    cfg: IdleConfig,
+    cfg: Mutex<IdleConfig>,
     marker_path: PathBuf,
     owned: Mutex<bool>,
 }
@@ -32,9 +32,28 @@ impl IdleManager {
 
     pub fn with_marker_path(cfg: IdleConfig, marker_path: PathBuf) -> Self {
         Self {
-            cfg,
+            cfg: Mutex::new(cfg),
             marker_path,
             owned: Mutex::new(false),
+        }
+    }
+
+    pub async fn apply_config(&self, next: IdleConfig, currently_worn: bool) {
+        let (prev_enabled, next_enabled) = {
+            let mut guard = self.cfg.lock().unwrap();
+            let prev = guard.inhibit_while_worn;
+            let next_en = next.inhibit_while_worn;
+            *guard = next;
+            (prev, next_en)
+        };
+        if prev_enabled && !next_enabled {
+            if self.release().await {
+                eprintln!("xreal-sense: released idle inhibit after config reload");
+            }
+        } else if !prev_enabled && next_enabled && currently_worn {
+            if self.acquire().await {
+                eprintln!("xreal-sense: acquired idle inhibit after config reload");
+            }
         }
     }
 
@@ -58,7 +77,7 @@ impl IdleManager {
     /// Enable Stay Awake while glasses are worn, unless the user already enabled it manually.
     /// Returns `true` if `xreal-sense` acquired stay-awake.
     pub async fn acquire(&self) -> bool {
-        if !self.cfg.inhibit_while_worn {
+        if !self.cfg.lock().unwrap().inhibit_while_worn {
             return false;
         }
         if *self.owned.lock().unwrap() {
@@ -88,15 +107,16 @@ impl IdleManager {
     /// Release Stay Awake if (and only if) `xreal-sense` acquired it.
     /// Returns `true` if idle was restored.
     pub async fn release(&self) -> bool {
-        if !self.cfg.inhibit_while_worn {
-            return false;
-        }
+        let enabled = self.cfg.lock().unwrap().inhibit_while_worn;
         let was_owned = {
             let mut guard = self.owned.lock().unwrap();
             let prev = *guard;
             *guard = false;
             prev
         };
+        if !was_owned && !enabled {
+            return false;
+        }
         let had_marker = self.marker_path.exists();
         if had_marker {
             let _ = fs::remove_file(&self.marker_path);
@@ -153,7 +173,7 @@ pub struct PipeWireNode {
 }
 
 pub struct AudioManager {
-    cfg: AudioConfig,
+    cfg: Mutex<AudioConfig>,
     previous_sink: Mutex<Option<String>>,
     previous_source: Mutex<Option<String>>,
 }
@@ -161,28 +181,41 @@ pub struct AudioManager {
 impl AudioManager {
     pub fn new(cfg: AudioConfig) -> Self {
         Self {
-            cfg,
+            cfg: Mutex::new(cfg),
             previous_sink: Mutex::new(None),
             previous_source: Mutex::new(None),
         }
     }
 
+    pub fn update_config(&self, next: AudioConfig) -> (bool, bool) {
+        let mut guard = self.cfg.lock().unwrap();
+        let prev = guard.follow_me;
+        let next_en = next.follow_me;
+        *guard = next;
+        (prev, next_en)
+    }
+
+    fn cfg_snapshot(&self) -> AudioConfig {
+        self.cfg.lock().unwrap().clone()
+    }
+
     /// Route default audio output (and optionally mic) to the XREAL glasses when worn,
     /// unless the user is currently on Bluetooth, AirPlay, wired headphones, or another external USB DAC.
     pub async fn route_to_glasses(&self) -> Vec<String> {
-        if !self.cfg.follow_me {
+        let cfg = self.cfg_snapshot();
+        if !cfg.follow_me {
             return Vec::new();
         }
         let mut ran = Vec::new();
 
-        if let Some(switched) = self.switch_sink_to_glasses().await {
+        if let Some(switched) = self.switch_sink_to_glasses(&cfg).await {
             if switched {
                 ran.push("audio_to_glasses".to_string());
             }
         }
 
-        if self.cfg.switch_mic {
-            if let Some(switched) = self.switch_source_to_glasses().await {
+        if cfg.switch_mic {
+            if let Some(switched) = self.switch_source_to_glasses(&cfg).await {
                 if switched {
                     ran.push("mic_to_glasses".to_string());
                 }
@@ -195,30 +228,31 @@ impl AudioManager {
     /// Restore default audio output (and optionally mic) back to laptop speakers on take-off
     /// or disconnect — only if audio is still routed to the glasses (or the glasses sink disappeared).
     pub async fn route_to_laptop(&self) -> Vec<String> {
-        if !self.cfg.follow_me {
+        let cfg = self.cfg_snapshot();
+        if !cfg.follow_me {
             return Vec::new();
         }
         let mut ran = Vec::new();
 
-        if self.restore_sink_to_laptop().await {
+        if self.restore_sink_to_laptop(&cfg).await {
             ran.push("audio_to_laptop".to_string());
         }
 
-        if self.cfg.switch_mic && self.restore_source_to_laptop().await {
+        if cfg.switch_mic && self.restore_source_to_laptop(&cfg).await {
             ran.push("mic_to_laptop".to_string());
         }
 
         ran
     }
 
-    async fn switch_sink_to_glasses(&self) -> Option<bool> {
+    async fn switch_sink_to_glasses(&self, cfg: &AudioConfig) -> Option<bool> {
         let current = pactl_default("get-default-sink").await?;
-        let needle = self.cfg.xreal_sink_match.to_lowercase();
+        let needle = cfg.xreal_sink_match.to_lowercase();
 
         if current.to_lowercase().contains(&needle) {
             return Some(false);
         }
-        if is_protected_external_sink(&current, &self.cfg.xreal_sink_match, &self.cfg.laptop_sink) {
+        if is_protected_external_sink(&current, &cfg.xreal_sink_match, &cfg.laptop_sink) {
             return Some(false);
         }
 
@@ -232,16 +266,16 @@ impl AudioManager {
         Some(ok)
     }
 
-    async fn restore_sink_to_laptop(&self) -> bool {
+    async fn restore_sink_to_laptop(&self, cfg: &AudioConfig) -> bool {
         let current = pactl_default("get-default-sink").await.unwrap_or_default();
-        let needle = self.cfg.xreal_sink_match.to_lowercase();
+        let needle = cfg.xreal_sink_match.to_lowercase();
         let prev = self.previous_sink.lock().unwrap().take();
 
         // If the user manually switched to Bluetooth/AirPlay/headphones while wearing the glasses,
         // do not hijack their audio back to laptop speakers!
         if !current.is_empty()
             && !current.to_lowercase().contains(&needle)
-            && is_protected_external_sink(&current, &self.cfg.xreal_sink_match, &self.cfg.laptop_sink)
+            && is_protected_external_sink(&current, &cfg.xreal_sink_match, &cfg.laptop_sink)
         {
             return false;
         }
@@ -252,7 +286,7 @@ impl AudioManager {
             return false;
         }
 
-        let target_name = prev.unwrap_or_else(|| self.cfg.laptop_sink.clone());
+        let target_name = prev.unwrap_or_else(|| cfg.laptop_sink.clone());
         if current == target_name {
             return false;
         }
@@ -263,7 +297,7 @@ impl AudioManager {
         let target = sinks
             .iter()
             .find(|n| n.name == target_name)
-            .or_else(|| sinks.iter().find(|n| n.name == self.cfg.laptop_sink));
+            .or_else(|| sinks.iter().find(|n| n.name == cfg.laptop_sink));
 
         let Some(node) = target else {
             return false;
@@ -271,13 +305,13 @@ impl AudioManager {
         set_default_output(&node.object_id, &node.name).await
     }
 
-    async fn switch_source_to_glasses(&self) -> Option<bool> {
+    async fn switch_source_to_glasses(&self, cfg: &AudioConfig) -> Option<bool> {
         let current = pactl_default("get-default-source").await?;
-        let needle = self.cfg.xreal_sink_match.to_lowercase();
+        let needle = cfg.xreal_sink_match.to_lowercase();
         if current.to_lowercase().contains(&needle) {
             return Some(false);
         }
-        if is_protected_external_source(&current, &self.cfg.xreal_sink_match, &self.cfg.laptop_source) {
+        if is_protected_external_source(&current, &cfg.xreal_sink_match, &cfg.laptop_source) {
             return Some(false);
         }
         let sources = list_pipewire_nodes("sources").await?;
@@ -290,15 +324,15 @@ impl AudioManager {
         Some(ok)
     }
 
-    async fn restore_source_to_laptop(&self) -> bool {
+    async fn restore_source_to_laptop(&self, cfg: &AudioConfig) -> bool {
         let current = pactl_default("get-default-source").await.unwrap_or_default();
-        let needle = self.cfg.xreal_sink_match.to_lowercase();
+        let needle = cfg.xreal_sink_match.to_lowercase();
         let prev = self.previous_source.lock().unwrap().take();
 
         if !current.to_lowercase().contains(&needle) && prev.is_none() {
             return false;
         }
-        let target_name = prev.unwrap_or_else(|| self.cfg.laptop_source.clone());
+        let target_name = prev.unwrap_or_else(|| cfg.laptop_source.clone());
         if current == target_name {
             return false;
         }
@@ -308,7 +342,7 @@ impl AudioManager {
         let target = sources
             .iter()
             .find(|n| n.name == target_name)
-            .or_else(|| sources.iter().find(|n| n.name == self.cfg.laptop_source));
+            .or_else(|| sources.iter().find(|n| n.name == cfg.laptop_source));
         let Some(node) = target else {
             return false;
         };

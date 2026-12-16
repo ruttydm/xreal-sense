@@ -25,6 +25,7 @@ use crate::ipc::{
 use crate::protocol::{ReportType, StreamParser};
 use crate::worn::{WornDetector, WornState, WornTransition};
 use std::net::{SocketAddr, SocketAddrV4};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::io::AsyncReadExt;
@@ -33,7 +34,7 @@ use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::{mpsc, watch};
 use tokio::time::timeout;
 
-pub async fn run_daemon(cfg: AppConfig) -> Result<(), String> {
+pub async fn run_daemon(mut cfg: AppConfig, config_path: Option<PathBuf>) -> Result<(), String> {
     let sock_path = cfg.resolved_socket_path();
     let listener = bind_socket(&sock_path).await?;
     let _sock_guard = SocketGuard(sock_path.clone());
@@ -75,8 +76,20 @@ pub async fn run_daemon(cfg: AppConfig) -> Result<(), String> {
             break;
         }
 
-        // Drain any stale control commands while disconnected.
-        while ctrl_rx.try_recv().is_ok() {}
+        // Handle any pending control commands while disconnected (especially live config reload).
+        while let Ok(cmd) = ctrl_rx.try_recv() {
+            if matches!(cmd, DaemonControl::ReloadConfig) {
+                reload_config_in_place(
+                    &mut cfg,
+                    config_path.as_deref(),
+                    &idle,
+                    &audio,
+                    &hub,
+                    None,
+                )
+                .await;
+            }
+        }
 
         let links = discover_links(cfg.daemon.imu_port);
         if links.is_empty() {
@@ -88,6 +101,11 @@ pub async fn run_daemon(cfg: AppConfig) -> Result<(), String> {
                 tokio::select! {
                     _ = shut_rx.changed() => break,
                     _ = netlink.wait_event() => {}
+                    Some(cmd) = ctrl_rx.recv() => {
+                        if matches!(cmd, DaemonControl::ReloadConfig) {
+                            reload_config_in_place(&mut cfg, config_path.as_deref(), &idle, &audio, &hub, None).await;
+                        }
+                    }
                     _ = tokio::time::sleep(Duration::from_millis(400)) => {}
                 }
             } else {
@@ -98,6 +116,11 @@ pub async fn run_daemon(cfg: AppConfig) -> Result<(), String> {
                 tokio::select! {
                     _ = shut_rx.changed() => break,
                     _ = netlink.wait_event() => {}
+                    Some(cmd) = ctrl_rx.recv() => {
+                        if matches!(cmd, DaemonControl::ReloadConfig) {
+                            reload_config_in_place(&mut cfg, config_path.as_deref(), &idle, &audio, &hub, None).await;
+                        }
+                    }
                 }
             }
             continue;
@@ -145,7 +168,8 @@ pub async fn run_daemon(cfg: AppConfig) -> Result<(), String> {
         );
 
         run_connected_session(
-            &cfg,
+            &mut cfg,
+            config_path.as_deref(),
             &link,
             stream,
             &hub,
@@ -204,8 +228,57 @@ async fn connect_link(link: &XrealLink) -> Result<TcpStream, std::io::Error> {
     Ok(stream)
 }
 
+async fn reload_config_in_place(
+    cfg: &mut AppConfig,
+    config_path: Option<&Path>,
+    idle: &Arc<IdleManager>,
+    audio: &Arc<AudioManager>,
+    hub: &Arc<IpcHub>,
+    worn: Option<&mut WornDetector>,
+) {
+    match AppConfig::load(config_path) {
+        Ok(next) => {
+            let (connected, worn_state, currently_worn) = match worn {
+                Some(w) => {
+                    w.update_config(next.worn.clone());
+                    let snap = w.snapshot();
+                    (true, Some(snap.state), snap.worn)
+                }
+                None => (false, None, false),
+            };
+            idle.apply_config(next.idle.clone(), currently_worn).await;
+            let (prev_audio, next_audio) = audio.update_config(next.audio.clone());
+            if !prev_audio && next_audio && currently_worn {
+                let audio_clone = audio.clone();
+                tokio::spawn(async move {
+                    let ran = audio_clone.route_to_glasses().await;
+                    if !ran.is_empty() {
+                        eprintln!(
+                            "xreal-sense: audio follow-me routed after config reload: {}",
+                            ran.join(", ")
+                        );
+                    }
+                });
+            }
+            *cfg = next;
+            eprintln!("xreal-sense: reloaded configuration");
+            hub.emit_event(EventMessage::new(
+                "config_reloaded",
+                connected,
+                worn_state,
+                None,
+                None,
+            ));
+        }
+        Err(e) => {
+            eprintln!("xreal-sense: config reload failed: {e}");
+        }
+    }
+}
+
 async fn run_connected_session(
-    cfg: &AppConfig,
+    cfg: &mut AppConfig,
+    config_path: Option<&Path>,
     link: &XrealLink,
     mut stream: TcpStream,
     hub: &Arc<IpcHub>,
@@ -292,6 +365,17 @@ async fn run_connected_session(
                         None,
                         None,
                     ));
+                }
+                DaemonControl::ReloadConfig => {
+                    reload_config_in_place(
+                        cfg,
+                        config_path,
+                        idle,
+                        audio,
+                        hub,
+                        Some(&mut worn),
+                    )
+                    .await;
                 }
             }
         }
@@ -601,7 +685,8 @@ mod tests {
         let session_hub = hub.clone();
         let session_task = tokio::spawn(async move {
             run_connected_session(
-                &cfg,
+                &mut cfg,
+                None,
                 &link,
                 stream,
                 &session_hub,

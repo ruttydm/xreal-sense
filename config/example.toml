@@ -55,3 +55,8 @@ switch_mic = false
 xreal_sink_match = "XREAL"
 laptop_sink = "audio_effect.j316-convolver"
 laptop_source = "omarchy_asahi_mic"
+
+[glasses_control]
+# Enable safe, allowlisted hardware settings over port 52999
+# (brightness, electrochromic dimming, color temp, ultrawide, stabilizer, 3D, auto shutdown, recenter).
+enabled = true

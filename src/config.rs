@@ -16,6 +16,20 @@ pub struct AppConfig {
     pub actions: ActionsConfig,
     pub idle: IdleConfig,
     pub audio: AudioConfig,
+    pub glasses_control: GlassesControlConfig,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct GlassesControlConfig {
+    /// Allow safe, allowlisted display/optics/power control writes over TCP port 52999.
+    pub enabled: bool,
+}
+
+impl Default for GlassesControlConfig {
+    fn default() -> Self {
+        Self { enabled: true }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -253,6 +267,81 @@ impl AppConfig {
             }
             Err(e) => Err(format!("Failed to read {}: {e}", path.display())),
         }
+    }
+
+    /// Persist configuration atomically to `path`.
+    pub fn save(&self, path: &Path) -> Result<(), String> {
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)
+                .map_err(|e| format!("Failed to create {}: {e}", parent.display()))?;
+        }
+        let body = toml::to_string_pretty(self)
+            .map_err(|e| format!("Failed to serialize config: {e}"))?;
+        let tmp = path.with_extension("toml.tmp");
+        fs::write(&tmp, body).map_err(|e| format!("Failed to write {}: {e}", tmp.display()))?;
+        fs::rename(&tmp, path).map_err(|e| format!("Failed to replace {}: {e}", path.display()))?;
+        Ok(())
+    }
+
+    /// Update a single dotted key (used by `xreal-sense config set <key> <value>` and UIs).
+    pub fn set_key(&mut self, key: &str, value: &str) -> Result<(), String> {
+        let parse_bool = |v: &str| -> Result<bool, String> {
+            match v.trim().to_ascii_lowercase().as_str() {
+                "true" | "1" | "on" | "yes" => Ok(true),
+                "false" | "0" | "off" | "no" => Ok(false),
+                _ => Err(format!("invalid boolean '{v}'")),
+            }
+        };
+        let parse_f64 = |v: &str| -> Result<f64, String> {
+            v.trim()
+                .parse::<f64>()
+                .map_err(|_| format!("invalid number '{v}'"))
+        };
+
+        match key {
+            "worn.enabled" => self.worn.enabled = parse_bool(value)?,
+            "worn.off_delay_secs" => self.worn.off_delay_secs = parse_f64(value)?.clamp(1.0, 120.0),
+            "worn.on_delay_secs" => self.worn.on_delay_secs = parse_f64(value)?.clamp(0.1, 10.0),
+            "worn.still_gyro_rms" => self.worn.still_gyro_rms = parse_f64(value)?.clamp(0.0005, 0.05),
+            "worn.move_gyro_rms" => self.worn.move_gyro_rms = parse_f64(value)?.clamp(0.005, 0.5),
+            "worn.preset" => match value.trim().to_ascii_lowercase().as_str() {
+                "strict" => {
+                    self.worn.still_gyro_rms = 0.0014;
+                    self.worn.still_accel_std = 0.038;
+                    self.worn.still_angle_excursion_deg = 0.12;
+                }
+                "normal" => {
+                    self.worn.still_gyro_rms = 0.0022;
+                    self.worn.still_accel_std = 0.045;
+                    self.worn.still_angle_excursion_deg = 0.18;
+                }
+                "reclined" => {
+                    self.worn.still_gyro_rms = 0.0016;
+                    self.worn.still_accel_std = 0.040;
+                    self.worn.still_angle_excursion_deg = 0.14;
+                    self.worn.off_delay_secs = 8.0;
+                }
+                _ => return Err("worn.preset must be strict, normal, or reclined".into()),
+            },
+            "actions.on_take_off.lock_screen" => {
+                self.actions.on_take_off.lock_screen = parse_bool(value)?
+            }
+            "actions.on_take_off.pause_media" => {
+                self.actions.on_take_off.pause_media = parse_bool(value)?
+            }
+            "actions.on_take_off.laptop_screen_on" => {
+                self.actions.on_take_off.laptop_screen_on = parse_bool(value)?
+            }
+            "actions.on_put_on.laptop_screen_off_if_auto" => {
+                self.actions.on_put_on.laptop_screen_off_if_auto = parse_bool(value)?
+            }
+            "idle.inhibit_while_worn" => self.idle.inhibit_while_worn = parse_bool(value)?,
+            "audio.follow_me" => self.audio.follow_me = parse_bool(value)?,
+            "audio.switch_mic" => self.audio.switch_mic = parse_bool(value)?,
+            "glasses_control.enabled" => self.glasses_control.enabled = parse_bool(value)?,
+            other => return Err(format!("unknown config key '{other}'")),
+        }
+        Ok(())
     }
 }
 

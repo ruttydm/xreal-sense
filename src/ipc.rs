@@ -11,6 +11,7 @@
 //!   - `{"cmd":"subscribe","rate_hz":60,"events_only":false}` -> adjusts per-client stream rate/filter
 //!   - `{"cmd":"recenter"}` -> zeroes relative pose reference, receives `"type":"ack"`
 //!   - `{"cmd":"recalibrate"}` -> restarts gyro bias calibration, receives `"type":"ack"`
+//!   - `{"cmd":"reload_config"}` -> reloads `config.toml` live without restarting daemon
 
 use crate::fusion::{EulerDeg, FusedPose};
 use crate::worn::{WornSnapshot, WornSource, WornState};
@@ -167,12 +168,14 @@ pub enum ClientCommand {
     },
     Recenter,
     Recalibrate,
+    ReloadConfig,
 }
 
 #[derive(Debug, Clone, Copy)]
 pub enum DaemonControl {
     Recenter,
     Recalibrate,
+    ReloadConfig,
 }
 
 #[derive(Debug, Clone)]
@@ -364,6 +367,19 @@ async fn handle_client(stream: UnixStream, hub: Arc<IpcHub>) {
                                         v: PROTOCOL_VERSION,
                                         msg_type: "ack",
                                         cmd: "recalibrate".into(),
+                                        ok,
+                                        error: None,
+                                    };
+                                    if write_json(&mut write_half, &ack).await.is_err() {
+                                        break;
+                                    }
+                                }
+                                Ok(ClientCommand::ReloadConfig) => {
+                                    let ok = hub.ctrl_tx.send(DaemonControl::ReloadConfig).is_ok();
+                                    let ack = AckMessage {
+                                        v: PROTOCOL_VERSION,
+                                        msg_type: "ack",
+                                        cmd: "reload_config".into(),
                                         ok,
                                         error: None,
                                     };
