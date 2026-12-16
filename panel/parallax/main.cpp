@@ -27,11 +27,25 @@ int main(int argc, char *argv[]) {
         QStringLiteral("Override visual style: wallpaper, wallpaper_grid, void_stars, cyber_grid"),
         QStringLiteral("name")
     );
+    QCommandLineOption stereoOpt(
+        QStringLiteral("stereo-test"),
+        QStringLiteral("Launch interactive Full-SBS (3840x1080) binocular 3D verification overlay on XREAL")
+    );
+    QCommandLineOption timeoutOpt(
+        QStringLiteral("timeout"),
+        QStringLiteral("Auto-exit timeout in seconds for --stereo-test (default 180, 0 disables)"),
+        QStringLiteral("secs"),
+        QStringLiteral("180")
+    );
     parser.addOption(previewOpt);
     parser.addOption(styleOpt);
+    parser.addOption(stereoOpt);
+    parser.addOption(timeoutOpt);
     parser.process(app);
 
     const bool previewMode = parser.isSet(previewOpt);
+    const bool stereoTest = parser.isSet(stereoOpt);
+    const int stereoTimeout = qMax(0, parser.value(timeoutOpt).toInt());
     const QString overrideStyle = parser.value(styleOpt).trimmed().toLower();
 
     ParallaxBackend backend(previewMode, overrideStyle);
@@ -39,6 +53,7 @@ int main(int argc, char *argv[]) {
     QQmlApplicationEngine engine;
     engine.rootContext()->setContextProperty(QStringLiteral("parallax"), &backend);
     engine.rootContext()->setContextProperty(QStringLiteral("previewMode"), previewMode);
+    engine.rootContext()->setContextProperty(QStringLiteral("stereoTimeoutSecs"), stereoTimeout);
 
     QObject::connect(
         &engine,
@@ -48,7 +63,10 @@ int main(int argc, char *argv[]) {
         Qt::QueuedConnection
     );
 
-    engine.loadFromModule(QStringLiteral("XrealParallax"), QStringLiteral("ParallaxView"));
+    engine.loadFromModule(
+        QStringLiteral("XrealParallax"),
+        stereoTest ? QStringLiteral("StereoTestView") : QStringLiteral("ParallaxView")
+    );
     if (engine.rootObjects().isEmpty()) {
         return 1;
     }
@@ -59,14 +77,14 @@ int main(int argc, char *argv[]) {
     }
 
     if (previewMode) {
-        win->resize(960, 540);
+        win->resize(stereoTest ? 1280 : 960, stereoTest ? 360 : 540);
         win->show();
         return app.exec();
     }
 
-    // Configure strictly as a click-through LayerBottom surface ONLY on the XREAL monitor.
+    // Configure strictly as a LayerShell surface ONLY on the XREAL monitor.
     auto *ls = LayerShellQt::Window::get(win);
-    ls->setLayer(LayerShellQt::Window::LayerBottom);
+    ls->setLayer(stereoTest ? LayerShellQt::Window::LayerOverlay : LayerShellQt::Window::LayerBottom);
     ls->setAnchors(LayerShellQt::Window::Anchors(
         LayerShellQt::Window::AnchorTop |
         LayerShellQt::Window::AnchorBottom |
@@ -74,13 +92,21 @@ int main(int argc, char *argv[]) {
         LayerShellQt::Window::AnchorRight
     ));
     ls->setExclusiveZone(-1);
-    ls->setKeyboardInteractivity(LayerShellQt::Window::KeyboardInteractivityNone);
-    ls->setActivateOnShow(false);
-    ls->setCloseOnDismissed(false);
-    ls->setScope(QStringLiteral("xreal-parallax"));
+    ls->setKeyboardInteractivity(
+        stereoTest
+            ? LayerShellQt::Window::KeyboardInteractivityExclusive
+            : LayerShellQt::Window::KeyboardInteractivityNone
+    );
+    ls->setActivateOnShow(stereoTest);
+    ls->setCloseOnDismissed(stereoTest);
+    ls->setScope(stereoTest ? QStringLiteral("xreal-stereo-test") : QStringLiteral("xreal-parallax"));
 
-    win->setFlag(Qt::WindowTransparentForInput, true);
-    win->setColor(Qt::transparent);
+    if (!stereoTest) {
+        win->setFlag(Qt::WindowTransparentForInput, true);
+        win->setColor(Qt::transparent);
+    } else {
+        win->setColor(Qt::black);
+    }
 
     auto syncScreenBinding = [&]() {
         QScreen *target = backend.findTargetScreen();
@@ -90,6 +116,9 @@ int main(int argc, char *argv[]) {
                 win->setScreen(target);
                 ls->setScreen(target);
                 win->show();
+                if (stereoTest) {
+                    win->requestActivate();
+                }
             }
         } else if (win->isVisible()) {
             win->hide();

@@ -439,7 +439,51 @@ Explored on Hyprland `0.57.2` (`/usr/include/hyprland/src` + `LayerShellQt 6.8.3
 
 ---
 
-### 5.8 Status & Quick Comparison Matrix
+### 5.8 Advanced Sensor, Full-SBS & Programmable-Lens Concepts *(Suggestions Only)*
+
+#### 40. Holofacts — Dual-Mode Stereoscopic 3D & 2.5D HTML Artifacts *(See `docs/HOLOFACTS.md`)*
+- Single-file, agent-authored HTML visualizations that render as interactive **Mono 3D** inline inside T3 Code (`html_render`) and pop out into **true Full-SBS `3840×1080` floating holograms** (`#000000` transparent OLED) via `holofact-view`, with zero DP flicker when `hypr-xreal-sbs.so` is already active (plus optional tiled `xreal-sbs-tile` panes).
+- Two formats optimized for AI agents: **Type A** (Three.js volumetric 3D + `holofact-stereo.js` off-axis frustums + `Holofact.card()` typography) and **Type B** (2.5D `data-depth` HTML/SVG layered holograms for crisp text/architecture).
+
+#### 41. Binocular "Stereo Diff" Comparator (UI & Visual Regression QA) *(Opt-in `52999` 3D SBS)*
+- Display a **Before** screenshot in the Left eye and an **After** screenshot in the Right eye in Full-SBS (`3840×1080`).
+- Identical regions fuse completely flat while *any* 1 px layout shift, kerning change, or color delta immediately shimmers or pops in depth via binocular rivalry/stereopsis — spotting UI regressions in <1 second without flipping tabs.
+
+#### 42. Live 3D T3 Agent Constellation & 3D Async Flamegraphs *(Full-SBS + local IPC)*
+- **Multi-Agent Swarm Map:** live 3D graph of active T3 sessions/subagents as floating orbs wired to the files they are editing, pulsing on tool calls and shifting amber when blocked or waiting for input.
+- **3D Async Flamegraphs / Traces:** map **X** = time, **Y** = stack depth, **Z** = thread / async task / service so cross-thread causality and lock waits become immediately visible in depth.
+
+#### 43. 2D → Live 3D "Looking-Glass" Portal (Depth Anything V2 on Apple M1) *(Full-SBS)*
+- Run a lightweight depth-estimation model locally on the M1 GPU against any photo, street view, Figma mockup, or live webcam feed, warping it into real-time stereoscopic Left/Right views with head-tracked parallax.
+
+#### 44. Holographic `.splat` / `.glb` / CAD Inspection Bench *(Full-SBS)*
+- Drop iPhone 3D Gaussian Splat scans (`.splat`/`.ply` via WebGL2) or 3D-printing/CAD meshes (`.stl`/`.glb`) into a `#000000` Full-SBS viewer to inspect objects floating at physical scale in your room while leaning around them.
+
+#### 45. Temple "Double-Tap" Impulse Gesture Detector *(100% Passive, Port `52998`)*
+- Exploits the **1000 Hz IMU** (1 ms resolution) rigidly mounted inside the frame: a light fingertip double-tap on the temple arm produces a distinct 5–15 ms high-frequency accelerometer impulse with near-zero net angular rotation — completely separable from head turns or walking.
+- Bindable to **Superwhisper** push-to-talk, `Clear ↔ Theater` lens tint toggle, 3DoF recenter, or notification dismissal without hunting for physical temple buttons.
+
+#### 46. "Look + Speak" Spatial Agent Commander (XREAL + Superwhisper + T3 Code) *(Read-only)*
+- Arrange 2–3 T3 sessions / terminals across Ultrawide (or scrolling Hyprland workspaces). Look at a session + double-tap the temple (or PTT key) → Hyprland focuses the gazed window and **Superwhisper** transcribes directly into that agent's input box while reclined.
+
+#### 47. Armed Head-Nod / Head-Shake Triage *(Read-only)*
+- Opens a short 3-second armed gesture window when a yes/no confirmation or permission prompt pops up while hands-off: **double-nod** approves/continues, **head-shake** rejects/dismisses (zero accidental triggers outside the armed window).
+
+#### 48. Compass-Anchored Invisible Room Zones (400 Hz Magnetometer) *(Read-only + optional `52999` dimmer)*
+- Fuse the existing **400 Hz 3-axis magnetometer** stream on port `52998` with the gyro to eliminate room-relative yaw drift and define physical room triggers:
+  - Look down toward physical MacBook keyboard / coffee → auto-fade to pure `#000000` + `Clear` tint.
+  - Turn 45° left toward a wall → reveal a persistent ambient HUD (calendar, active T3 threads, system telemetry) that vanishes when you look back to center.
+
+#### 49. Stillness Breathing & Micro-Pulse AR Pacer (1000 Hz Ballistocardiography) *(Read-only + optional dimmer)*
+- While resting still in a reclined chair, a 1000 Hz head-mounted IMU detects slow respiratory oscillation (~0.2–0.35 Hz). Pair with a pure-black `#000000` luminous AR breathing ring (and optional gentle lens dimming cadence) for a 2-minute focus reset without removing the glasses.
+
+#### 50. Context-Aware Smart Lens Dimming & PipeWire Audio 3D Visualizer *(Opt-in `52999` dimmer)*
+- **Smart Lenses (`Clear / Shade / Theater`):** Hyprland + PipeWire rules auto-snap to **`Theater`** on fullscreen video (`mpv`/browser), **`Shade`** (or **`Clear`** in `xreal-holo`) while coding, instant **`Clear`** + window dim on an "eye contact" shortcut when someone talks to you, and **`Theater → Clear`** as a physical Pomodoro break cue.
+- **PipeWire FFT → Full-SBS 3D Visualizer:** Tap the XREAL sink monitor for real-time audio FFT bands driving a 60 fps `#000000` WebGL2 volumetric visualizer floating in your room while listening on the Bose speakers.
+
+---
+
+### 5.9 Status & Quick Comparison Matrix
 
 | Feature / Idea | Status | Needs `52999` Writes? | Effort | Daily Utility |
 | --- | --- | --- | --- | --- |
@@ -452,7 +496,17 @@ Explored on Hyprland `0.57.2` (`/usr/include/hyprland/src` + `LayerShellQt 6.8.3
 | True Tone white-point sync (`in_colortemp_input` + `hyprsunset`) | *Skipped (using Omarchy Nightlight)* | No | Low | — |
 | Hyprland 3D Parallax Desktop (`xreal-parallax` + Animations + Floating Tile Shadows) | **✅ Implemented** | No | Medium | Very High / Cool |
 | True Floating Hologram Mode (`xreal-holo` `#000000` Omarchy theme + `Holo` profile) | **✅ Implemented** | Optional (Clear tint) | Low | High / Cool |
-| Binocular Stereoscopic Hyprland C++ Plugin (`Full-SBS 3840×1080`) | Future Experiment | Yes (3D SBS) | High | Experimental / Wow |
+| Holofacts — Dual-mode 3D & 2.5D Stereoscopic HTML Artifacts (`docs/HOLOFACTS.md`) | **In Planning** | Optional (SBS) | Medium | Very High / Wow |
+| Binocular Stereoscopic Hyprland C++ Plugin (`Full-SBS 3840×1080`) | **Gate 1–2 Verified / Gate 3 Designed** | Yes (3D SBS) | High | Experimental / Wow |
+| Temple double-tap gesture detector (1000 Hz IMU → Superwhisper / dimmer / recenter) | Suggestion | No | Low | Very High |
+| App- & Pomodoro-aware smart electrochromic dimming (`Clear / Shade / Theater`) | Suggestion | Yes (allowlisted) | Low | High |
+| Binocular "Stereo Diff" visual regression comparator (Left=Before / Right=After) | Suggestion | Yes (SBS) | Very Low | High (UI QA) |
+| "Look + Speak" spatial agent commander (gaze focus + Superwhisper + T3 Code) | Suggestion | No | Medium | Very High |
+| Live 3D T3 Agent Constellation & 3D Async Flamegraphs | Suggestion | Optional (SBS) | Medium | High / Wow |
+| Armed head-nod / head-shake quick prompt triage | Suggestion | No | Low | Medium–High |
+| Compass-anchored invisible room HUD zones (400 Hz magnetometer) | Suggestion | Optional (dimmer) | Medium | High / Cool |
+| 2D → Live 3D Depth Anything V2 portal & `.splat`/CAD holographic bench | Suggestion | Yes (SBS) | Medium | High / Fun |
+| 1000 Hz stillness breathing pacer & PipeWire FFT Full-SBS 3D music visualizer | Suggestion | Optional (dimmer/SBS) | Low–Med | Fun / Wellness |
 | Reality Peek in Follow mode *(Anchor mode already has built-in Auto Transparency)* | Suggestion | Yes (allowlisted) | Low | Medium |
 | Self-calibrating Look-to-Focus + MAGIC gaze-warp (21:9 Anchor) | Suggestion | No | Medium | Very High |
 | Quickhack radial wheel (zero-drift gaze flick in Quickshell) | Suggestion | No | Medium | High / Cool |

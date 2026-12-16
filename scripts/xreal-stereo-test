@@ -1,0 +1,59 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Safe Gate 2 Full-SBS (3840x1080) live stereo proof launcher for XREAL 1S.
+# Keeps laptop screen awake as a safety monitor, switches glasses to 3D SBS,
+# runs `xreal-parallax --stereo-test` on DP-1 (LayerOverlay), and ALWAYS
+# reverts back to 2D (1920x1200@120Hz) on exit or interrupt.
+
+TIMEOUT_SECS="${1:-180}"
+LAPTOP_WAS_OFF=$(hyprctl monitors -j | python3 -c 'import sys,json; ms=json.load(sys.stdin); print("0" if any(m["name"]=="eDP-1" for m in ms) else "1")')
+
+revert() {
+  echo "[xreal-stereo-test] Reverting glasses back to 2D..."
+  for i in 1 2 3 4 5; do
+    if xreal-sense glasses set mode_3d false >/dev/null 2>&1; then
+      echo "[xreal-stereo-test] mode_3d=false acknowledged (attempt $i)"
+      break
+    fi
+    sleep 1
+  done
+  sleep 4
+  if [ "$LAPTOP_WAS_OFF" = "1" ]; then
+    HAS_DP=$(hyprctl monitors -j | python3 -c 'import sys,json; ms=json.load(sys.stdin); print("1" if any(m["name"]=="DP-1" and m.get("width",0)>0 for m in ms) else "0")')
+    if [ "$HAS_DP" = "1" ]; then
+      xreal laptop off >/dev/null 2>&1 || true
+    fi
+  fi
+  echo "[xreal-stereo-test] Restored 2D mode."
+}
+trap revert EXIT INT TERM
+
+echo "[xreal-stereo-test] Ensuring laptop safety display is on..."
+xreal laptop on >/dev/null 2>&1 || true
+sleep 0.5
+
+echo "[xreal-stereo-test] Switching XREAL 1S to Full-SBS 3D (3840x1080@60Hz)..."
+xreal-sense glasses set mode_3d true >/dev/null
+
+echo "[xreal-stereo-test] Waiting for DP-1 to lock 3840x1080..."
+READY=0
+for _ in $(seq 1 20); do
+  if hyprctl monitors -j | python3 -c 'import sys,json; ms=json.load(sys.stdin); sys.exit(0 if any(m.get("name")=="DP-1" and m.get("width",0)>=3840 for m in ms) else 1)'; then
+    READY=1
+    break
+  fi
+  sleep 0.4
+done
+
+if [ "$READY" != "1" ]; then
+  echo "[xreal-stereo-test] ERROR: DP-1 did not negotiate 3840x1080 within 8s; reverting." >&2
+  exit 1
+fi
+
+# Give Hyprland + Qt a beat to settle the new 3840x1080 geometry, then focus DP-1
+sleep 0.6
+hyprctl dispatch focusmonitor DP-1 >/dev/null 2>&1 || true
+
+echo "[xreal-stereo-test] Launching Full-SBS stereo overlay on DP-1 (Esc/Q to exit, auto-exit ${TIMEOUT_SECS}s)..."
+xreal-parallax --stereo-test --timeout "$TIMEOUT_SECS"

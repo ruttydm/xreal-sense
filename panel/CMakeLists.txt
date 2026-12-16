@@ -52,6 +52,7 @@ if(LayerShellQt_FOUND)
         VERSION 1.0
         QML_FILES
             parallax/ParallaxView.qml
+            parallax/StereoTestView.qml
     )
 
     target_link_libraries(xreal-parallax
