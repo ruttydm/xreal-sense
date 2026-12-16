@@ -418,6 +418,25 @@ The XREAL 1S has **1920×1200 per-eye Sony Micro-OLED panels** (`3840×1200` bin
 - Pair with the **OpenTrack UDP (`127.0.0.1:4242`)** bridge for head-tracked cockpit/camera views in supported Linux sims.
 - *OpenXR / Monado caveat:* Monado runs basic OpenXR demos on Linux aarch64, whereas mainstream PCVR titles remain x86_64/SteamVR-bound — making **SBS + `xreal-sense` IMU** the cleanest high-FPS 3D path on Asahi Linux.
 
+#### 39. Hyprland 3D Tiled Desktop — Three Tiers Evaluated
+Explored on Hyprland `0.57.2` (`/usr/include/hyprland/src` + `LayerShellQt 6.8.3` verified installed):
+- **Option 1 (Chosen First — Daily Driver): Head-Tracked 3D Parallax Desktop (`xreal-parallax`):**
+  - Native 2D display (`1920×1080 @ 120 Hz` or `21:9 @ 90 Hz`) → **zero text degradation**, 100% crash-safe, survives Hyprland upgrades.
+  - Dedicated lightweight Qt6 + `LayerShellQt` (`LayerBottom`, XREAL monitor only, empty input mask so zero click/focus interference) connected directly to `$XDG_RUNTIME_DIR/xreal-sense.sock` at 60–120 Hz via `QLocalSocket` (0% GPU/CPU when disabled, unplugged, or `not_worn`).
+  - **Visual Modes:**
+    1. **Omarchy Wallpaper Parallax:** live-watches `~/.local/state/omarchy/current/background` (1.12× overscan) + optional subtle foreground ambient depth plane (perspective micro-grid / floating dust at 1.8× parallax) so static wallpapers gain true multi-plane depth.
+    2. **2.5D Depth-Map Displacement Shader (optional):** GLSL fragment shader warps the current wallpaper per-pixel using a cached depth map (foreground elements shift more than sky/distant hills).
+    3. **Spatial Void / Cyber Horizon:** pure `#000000` (transparent on birdbath OLED) or theme-dark 3-layer 3D starfield / perspective grid.
+  - **Floating-Tile Cast Shadows (GPU, Zero Compositor Overhead):** subscribes to Hyprland `socket2` window geometry events (zero polling) and renders soft blurred drop shadows *behind* each tiled/floating window directly onto the moving parallax background — shifting opposite the wallpaper (`+0.35×`), with the active/floating window casting a deeper/wider shadow so tiles physically appear suspended above the background.
+  - **Tracking Math:** default **Spring (Drift-Free)** leaky high-pass filter (`dx += k * gyro * dt`, gentle spring return `τ ≈ 4–6 s` + gravity pitch/roll) so it never drifts or pins against an edge in either Anchor or Follow mode; optional **Anchor-Locked** mode (`rel_yaw`, `rel_pitch`).
+  - **Optional "Floating Glass" Boost:** opt-in subtle gaps / rounding / inactive translucency boost while parallax is active, cleanly restored on toggle-off.
+  - **Full `xreal-sense` Integration:** `[parallax]` section in `config.toml` (hot-reloadable), configurable in **`xreal-panel`** (Mode, Depth Strength, Tracking Mode, Tile Cast Shadows, Floating Glass Boost), and savable per **Profile**.
+- **Option 2 (Future Experiment): Binocular Stereoscopic Hyprland C++ Plugin (`Full-SBS 3840×1080`):**
+  - Hook `CHyprOpenGLImpl` to render Left/Right halves with per-layer horizontal disparity (`wallpaper = 0 px`, `unfocused tiles = +6 px`, `active/floating = +14 px`, `bar/popups = +18 px`).
+  - Requires testing whether `apple-dcp` negotiates `3840×1080` Full-SBS cleanly, matching pointer coordinate transform, and rebuilding across Hyprland ABI updates.
+- **Option 3 (Tested / Not Ideal for Coding): Built-In XREAL 1S `Real 3D`:**
+  - Zero-code on-chip 2D→3D conversion (`OSD → Spatial Screen → 3D Mode → Real 3D`). Fun for media/dashboards, but AI depth estimation introduces slight shimmer on small code text.
+
 ---
 
 ### 5.8 Status & Quick Comparison Matrix
@@ -431,6 +450,8 @@ The XREAL 1S has **1920×1200 per-eye Sony Micro-OLED panels** (`3840×1200` bin
 | Bar `KeyboardPanel` + standalone Qt6 `xreal-panel` Control Panel | **✅ Implemented** | Yes (allowlisted) | Medium | Very High |
 | Laptop keyboard brightness keys (`F1/F2`) → XREAL + Omarchy OSD | **✅ Implemented** | Yes (allowlisted) | Low | Very High |
 | True Tone white-point sync (`in_colortemp_input` + `hyprsunset`) | *Skipped (using Omarchy Nightlight)* | No | Low | — |
+| Hyprland 3D Parallax Desktop (`xreal-parallax` + Floating Tile Shadows) | **Next Up (Designing)** | No | Medium | Very High / Cool |
+| Binocular Stereoscopic Hyprland C++ Plugin (`Full-SBS 3840×1080`) | Future Experiment | Yes (3D SBS) | High | Experimental / Wow |
 | Reality Peek in Follow mode *(Anchor mode already has built-in Auto Transparency)* | Suggestion | Yes (allowlisted) | Low | Medium |
 | Self-calibrating Look-to-Focus + MAGIC gaze-warp (21:9 Anchor) | Suggestion | No | Medium | Very High |
 | Quickhack radial wheel (zero-drift gaze flick in Quickshell) | Suggestion | No | Medium | High / Cool |
