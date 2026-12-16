@@ -110,6 +110,8 @@ xreal-sense recalibrate         # restart online stationary gyro bias calibratio
 # Safe port 52999 glasses controls (gated behind [glasses_control] enabled = true)
 xreal-sense glasses status --human
 xreal-sense glasses set brightness 7             # 0..9
+xreal-sense glasses step brightness up --osd     # up | down | min | max (with Omarchy OSD)
+xreal-sense glasses step dimmer up --osd         # Clear <-> Shade <-> Theater (with OSD)
 xreal-sense glasses set dimmer theater           # clear | shade | theater
 xreal-sense glasses set color-temp 4             # 0..8 (0=Warmer, 4=Standard, 8=Cooler)
 xreal-sense glasses set ultrawide on             # on | off (21:9 virtual monitor)

@@ -132,6 +132,19 @@ enum GlassesCmd {
         setting: String,
         /// Target value (e.g. 0..9, clear|shade|theater, 0..8, on|off, 30s|5m|10m|20m|1h|never)
         value: String,
+        /// Show Omarchy native OSD feedback after applying (brightness / dimmer)
+        #[arg(long)]
+        osd: bool,
+    },
+    /// Step a numeric glasses setting cleanly (ideal for keyboard brightness keys)
+    Step {
+        /// Setting: brightness or dimmer
+        setting: String,
+        /// Direction/target: up, down, +1, -1, min, max
+        direction: String,
+        /// Show Omarchy native OSD feedback
+        #[arg(long)]
+        osd: bool,
     },
     /// Recenter the glasses' X1 spatial screen and host relative pose
     Recenter,
@@ -443,6 +456,69 @@ async fn cmd_config(
     }
 }
 
+fn brightness_to_pct(level: u8, max_level: u8) -> u8 {
+    let steps = (max_level as u32) + 1;
+    let pct = (((level as u32) + 1) * 100 + steps / 2) / steps;
+    pct.clamp(10, 100) as u8
+}
+
+async fn show_brightness_osd(level: u8, max_level: u8) {
+    let pct = brightness_to_pct(level, max_level);
+    let _ = tokio::process::Command::new("omarchy")
+        .args(["osd", "-i", "brightness", "-p", &pct.to_string()])
+        .status()
+        .await;
+}
+
+async fn show_dimmer_osd(mode: DimmerMode) {
+    let (label, pct) = match mode {
+        DimmerMode::Clear => ("XREAL Dimmer: Clear", "33"),
+        DimmerMode::Shade => ("XREAL Dimmer: Shade", "67"),
+        DimmerMode::Theater => ("XREAL Dimmer: Theater", "100"),
+    };
+    let _ = tokio::process::Command::new("omarchy")
+        .args(["osd", "-i", "brightness", "-m", label, "-p", pct])
+        .status()
+        .await;
+}
+
+struct CtrlLock(Option<std::fs::File>);
+
+impl Drop for CtrlLock {
+    fn drop(&mut self) {
+        if let Some(ref f) = self.0 {
+            use std::os::unix::io::AsRawFd;
+            unsafe {
+                libc::flock(f.as_raw_fd(), libc::LOCK_UN);
+            }
+        }
+    }
+}
+
+/// Serialize concurrent hardware step commands (e.g. holding down a keyboard brightness key)
+/// so rapid key repeats step cleanly without racing on read-modify-write.
+fn acquire_ctrl_lock() -> CtrlLock {
+    use std::os::unix::io::AsRawFd;
+    let dir = std::env::var("XDG_RUNTIME_DIR")
+        .ok()
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir);
+    let path = dir.join("xreal-sense-ctrl.lock");
+    if let Ok(file) = std::fs::OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(false)
+        .open(path)
+    {
+        unsafe {
+            libc::flock(file.as_raw_fd(), libc::LOCK_EX);
+        }
+        return CtrlLock(Some(file));
+    }
+    CtrlLock(None)
+}
+
 fn parse_bool_arg(val: &str) -> Result<bool, String> {
     match val.trim().to_ascii_lowercase().as_str() {
         "true" | "1" | "on" | "yes" | "3d" | "sbs" => Ok(true),
@@ -477,13 +553,18 @@ async fn cmd_glasses(
             }
             Ok(())
         }
-        GlassesCmd::Set { setting, value } => {
+        GlassesCmd::Set {
+            setting,
+            value,
+            osd,
+        } => {
             if !cfg.glasses_control.enabled {
                 return Err(
                     "glasses_control is disabled in config.toml ([glasses_control] enabled = false)"
                         .into(),
                 );
             }
+            let _lock = acquire_ctrl_lock();
             let key = setting.trim().to_ascii_lowercase();
             let cmd = match key.as_str() {
                 "brightness" => {
@@ -529,6 +610,13 @@ async fn cmd_glasses(
 
             let mut client = GlassesControlClient::connect_discovered().await?;
             client.execute(cmd).await?;
+            if osd {
+                match cmd {
+                    GlassesCommand::Brightness(v) => show_brightness_osd(v, 9).await,
+                    GlassesCommand::Dimmer(m) => show_dimmer_osd(m).await,
+                    _ => {}
+                }
+            }
             let out = serde_json::json!({
                 "ok": true,
                 "setting": key,
@@ -536,6 +624,90 @@ async fn cmd_glasses(
             });
             println!("{out}");
             Ok(())
+        }
+        GlassesCmd::Step {
+            setting,
+            direction,
+            osd,
+        } => {
+            if !cfg.glasses_control.enabled {
+                return Err(
+                    "glasses_control is disabled in config.toml ([glasses_control] enabled = false)"
+                        .into(),
+                );
+            }
+            let _lock = acquire_ctrl_lock();
+            let key = setting.trim().to_ascii_lowercase();
+            let dir = direction.trim().to_ascii_lowercase();
+            let mut client = GlassesControlClient::connect_discovered().await?;
+            match key.as_str() {
+                "brightness" => {
+                    let (level, max_level) = match dir.as_str() {
+                        "up" | "+1" | "+" | "inc" => client.step_brightness(1).await?,
+                        "down" | "-1" | "-" | "dec" => client.step_brightness(-1).await?,
+                        "max" => {
+                            let (_, m) = client.get_brightness().await?;
+                            client.execute(GlassesCommand::Brightness(m)).await?;
+                            (m, m)
+                        }
+                        "min" => {
+                            let (_, m) = client.get_brightness().await?;
+                            client.execute(GlassesCommand::Brightness(0)).await?;
+                            (0, m)
+                        }
+                        other => {
+                            let delta = other.parse::<i8>().map_err(|_| {
+                                format!("invalid step direction '{direction}' (use up, down, min, max, +1, -1)")
+                            })?;
+                            client.step_brightness(delta).await?
+                        }
+                    };
+                    if osd {
+                        show_brightness_osd(level, max_level).await;
+                    }
+                    let out = serde_json::json!({
+                        "ok": true,
+                        "setting": "brightness",
+                        "level": level,
+                        "max": max_level,
+                        "percent": brightness_to_pct(level, max_level),
+                    });
+                    println!("{out}");
+                    Ok(())
+                }
+                "dimmer" | "dimming" | "ec" => {
+                    let mode = match dir.as_str() {
+                        "up" | "+1" | "+" | "darker" => client.step_dimmer(1).await?,
+                        "down" | "-1" | "-" | "lighter" | "clearer" => client.step_dimmer(-1).await?,
+                        "min" | "clear" => {
+                            client.execute(GlassesCommand::Dimmer(DimmerMode::Clear)).await?;
+                            DimmerMode::Clear
+                        }
+                        "max" | "theater" => {
+                            client.execute(GlassesCommand::Dimmer(DimmerMode::Theater)).await?;
+                            DimmerMode::Theater
+                        }
+                        _ => {
+                            return Err(format!(
+                                "invalid step direction '{direction}' (use up, down, min, max)"
+                            ));
+                        }
+                    };
+                    if osd {
+                        show_dimmer_osd(mode).await;
+                    }
+                    let out = serde_json::json!({
+                        "ok": true,
+                        "setting": "dimmer",
+                        "value": mode.as_str(),
+                    });
+                    println!("{out}");
+                    Ok(())
+                }
+                other => Err(format!(
+                    "unsupported step setting '{other}' (supported: brightness, dimmer)"
+                )),
+            }
         }
         GlassesCmd::Recenter => {
             if !cfg.glasses_control.enabled {

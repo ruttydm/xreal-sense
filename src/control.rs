@@ -304,6 +304,40 @@ impl GlassesControlClient {
         st
     }
 
+    /// Fast single-property brightness read (`(level, max_level)`, typically <5 ms).
+    pub async fn get_brightness(&mut self) -> Result<(u8, u8), String> {
+        let level = self.get_u32(msg::GET_BRIGHTNESS).await? as u8;
+        let max_level = self
+            .get_u32(msg::GET_BRIGHTNESS_COUNT)
+            .await
+            .ok()
+            .and_then(|c| (c > 0).then(|| (c - 1) as u8))
+            .unwrap_or(9);
+        Ok((level.min(max_level), max_level))
+    }
+
+    /// Step brightness by `delta` (`-1`, `+1`, etc.), clamped to `0..=max_level`.
+    /// Returns `(new_level, max_level)`.
+    pub async fn step_brightness(&mut self, delta: i8) -> Result<(u8, u8), String> {
+        let (cur, max_level) = self.get_brightness().await?;
+        let next = (cur as i16 + delta as i16).clamp(0, max_level as i16) as u8;
+        if next != cur {
+            self.set_numeric(msg::SET_BRIGHTNESS, next as u64).await?;
+        }
+        Ok((next, max_level))
+    }
+
+    /// Step electrochromic dimming (`Clear <-> Shade <-> Theater`), clamped to `0..=2`.
+    pub async fn step_dimmer(&mut self, delta: i8) -> Result<DimmerMode, String> {
+        let cur = self.get_u32(msg::GET_EC_LEVEL).await? as i16;
+        let next_lvl = (cur + delta as i16).clamp(0, 2) as u8;
+        let mode = DimmerMode::from_level(next_lvl).unwrap_or(DimmerMode::Theater);
+        if next_lvl as i16 != cur {
+            self.set_numeric(msg::SET_EC_LEVEL, mode as u64).await?;
+        }
+        Ok(mode)
+    }
+
     /// Execute one allowlisted safe hardware control command.
     pub async fn execute(&mut self, cmd: GlassesCommand) -> Result<(), String> {
         match cmd {
