@@ -11,7 +11,9 @@ Built and verified on a MacBook Pro M1 running Asahi Linux (`aarch64`) with **Om
 - **Configurable desktop actions:**
   - **Take-off:** pauses media (`playerctl`, falling back to MPRIS2 over `busctl --user`), routes audio back to laptop speakers (if still on XREAL), releases idle inhibit, turns the laptop display back on (`xreal laptop on`), and locks the session (`omarchy system lock`).
   - **Put-on / Worn:** acquires **Smart Idle Inhibit** (`omarchy toggle idle stay-awake`, respecting manual Stay Awake and crash-safe via `$XDG_RUNTIME_DIR/xreal-sense.idle-owned`), routes audio to the XREAL Bose speakers via PipeWire (**Audio Follow-Me**, never overriding Bluetooth, AirPlay, wired headphones, or other external USB DACs), and turns the laptop display back off when `xreal` auto mode is enabled (and not mirroring).
-- **Future-ready NDJSON Unix socket (`$XDG_RUNTIME_DIR/xreal-sense.sock`):** versioned JSON-lines stream with per-client rate/topic subscriptions and `recenter` / `recalibrate` commands — designed so look-to-focus, head gestures, OpenTrack bridges, and bar widgets drop right in.
+- **Safe port `52999` hardware controls & named profiles:** adjust Brightness (`0..9`), Electrochromic Dimming (`Clear` / `Shade` / `Theater`), Color Temperature (`0..8`), UltraWide Mode (`21:9`), Stabilizer, 3D Mode (`2D` / `3D SBS`), Auto Shutdown (`30s`..`Never`), Proximity Auto-Sleep, and X1 Recenter — plus save/apply named presets (`~/.config/xreal-sense/profiles.toml`) combining hardware, display, and automation settings.
+- **Two-tier Omarchy UI:** fast bar `KeyboardPanel` dropdown for daily controls & 1-click profile switching + standalone native Qt6 Quick **`xreal-panel`** Control Panel (`panel/`) with live Omarchy theming and 15 Hz socket telemetry.
+- **Future-ready NDJSON Unix socket (`$XDG_RUNTIME_DIR/xreal-sense.sock`):** versioned JSON-lines stream with per-client rate/topic subscriptions and `recenter` / `recalibrate` / `reload_config` commands — designed so look-to-focus, head gestures, OpenTrack bridges, and bar widgets drop right in.
 
 ---
 
@@ -82,8 +84,9 @@ All protocol checks were performed directly against a live XREAL 1S via `xreal-s
 ```bash
 ./scripts/install.sh
 ```
-This builds the stripped release binary, installs:
+This builds the stripped release binary and (when `cmake` + Qt6 are installed) the native **`xreal-panel`** Control Panel, installs:
 - `~/.local/bin/xreal-sense`
+- `~/.local/bin/xreal-panel` & `~/.local/share/applications/xreal-panel.desktop`
 - `~/.config/systemd/user/xreal-sense.service`
 - `~/.config/xreal-sense/config.toml` (only if not already present)
 
@@ -91,6 +94,7 @@ and enables + starts `xreal-sense.service`.
 
 ### CLI Usage
 ```bash
+# Sensor daemon status & streaming
 xreal-sense status              # compact JSON snapshot (fast, ~2 ms)
 xreal-sense status --human      # human-readable device, worn, motion & pose summary
 xreal-sense status --pretty     # pretty-printed JSON
@@ -100,9 +104,37 @@ xreal-sense watch --rate 60     # stream at 60 Hz (for look-to-focus / gestures)
 xreal-sense watch --events-only # emit only discrete events (connected/disconnected/worn_changed)
 xreal-sense watch --human       # live single-line terminal dashboard
 
-xreal-sense recenter            # zero relative yaw/pitch/roll reference
+xreal-sense recenter            # zero relative yaw/pitch/roll reference on daemon
 xreal-sense recalibrate         # restart online stationary gyro bias calibration
-xreal-sense config              # print effective configuration as TOML
+
+# Safe port 52999 glasses controls (gated behind [glasses_control] enabled = true)
+xreal-sense glasses status --human
+xreal-sense glasses set brightness 7             # 0..9
+xreal-sense glasses set dimmer theater           # clear | shade | theater
+xreal-sense glasses set color-temp 4             # 0..8 (0=Warmer, 4=Standard, 8=Cooler)
+xreal-sense glasses set ultrawide on             # on | off (21:9 virtual monitor)
+xreal-sense glasses set stabilizer on            # on | off
+xreal-sense glasses set mode-3d off              # on | off (2D / 3D SBS)
+xreal-sense glasses set auto-shutdown 10m        # 30s | 5m | 10m | 20m | 1h | never
+xreal-sense glasses set proximity-sleep on       # on | off
+xreal-sense glasses recenter                     # recenter X1 spatial view + host pose
+
+# Named profiles (~/.config/xreal-sense/profiles.toml)
+xreal-sense profile list
+xreal-sense profile save "Current" --description "Default live XREAL 1S settings"
+xreal-sense profile apply current
+xreal-sense profile delete current
+
+# Live configuration (atomically saves config.toml & hot-reloads the running daemon)
+xreal-sense config get                           # print effective TOML
+xreal-sense config get --json                    # print effective JSON
+xreal-sense config set worn.preset reclined      # strict | normal | reclined
+xreal-sense config set worn.off_delay_secs 8
+xreal-sense config set audio.follow_me true
+
+# Launch standalone Qt6 Control Panel (also available in app launcher & bar widget)
+xreal-panel                                      # opens Optics & Spatial tab
+xreal-panel --tab profiles                       # optics | profiles | sense | telemetry
 
 # Direct strictly read-only hardware probe (works even with daemon stopped)
 xreal-sense probe --duration 5 --sniff-control
@@ -110,15 +142,35 @@ xreal-sense probe --duration 5 --sniff-control
 
 ---
 
+## Port `52999` Safe Hardware Control Allowlist
+
+TCP port `52999` uses a length-prefixed protobuf RPC framing (`[u16 BE magic][u32 BE len][u32 BE tx_id | 0x80000000][protobuf]`). Verified on XREAL 1S firmware `1.9.1.20260914175625` (`HW GF_6`), `xreal-sense` strictly allowlists only safe display, optics, spatial, sleep, and recenter commands (gated behind `[glasses_control] enabled = true`):
+
+| Setting | Read ID | Write ID | Allowed Values |
+| --- | --- | --- | --- |
+| Brightness | `10011` (count `10010`) | `10012` | `0..9` |
+| Electrochromic Dimming | `10022` (raw `10119`) | `10023` | `0` (`clear`), `1` (`shade`), `2` (`theater`) |
+| Color Temperature | `10271` (count `10270`) | `10272` | `0..8` (`4` = Standard) |
+| UltraWide Mode (21:9) | `10277` | `10278` | `0` (`off`), `1` (`on`) |
+| Stabilizer (EIS) | `0x28a6` | `0x28a7` | `0` (`off`), `1` (`on`) |
+| 3D Input Mode | `10273` | `10274` | `0` (`2D`), `1` (`3D SBS`) |
+| Auto Shutdown | `10246` (secs `10005`) | `10247` | `0..5` (`30s`, `5m`, `10m`, `20m`, `1h`, `never`) |
+| Proximity Auto-Sleep | `10008` | `10009` | `0` (`off`), `1` (`on`) |
+| Recenter | — | `10279` | one-shot `{}` |
+
+Device metadata, X1 chip temperature (`10121`), audio protocol (`10091`, `UAC`), and amp volume (`10218`) are **read-only**. Firmware flashing, reboot, shutdown, storage wipe, and audio protocol switching commands are permanently excluded from the codebase.
+
+---
+
 ## Unix Socket API (`$XDG_RUNTIME_DIR/xreal-sense.sock`)
 
 Newline-delimited JSON (`v: 1`), bidirectional:
 
-- **On connect**, the daemon immediately writes one `"type": "state"` JSON line, then streams `"type": "state"` updates while connected plus immediate `"type": "event"` lines (`connected`, `disconnected`, `worn_changed`, `recentered`, `recalibrated`, `actions_executed`).
+- **On connect**, the daemon immediately writes one `"type": "state"` JSON line, then streams `"type": "state"` updates while connected plus immediate `"type": "event"` lines (`connected`, `disconnected`, `worn_changed`, `recentered`, `recalibrated`, `config_reloaded`, `actions_executed`).
 - **Client commands** (optional JSON lines):
   - `{"cmd":"status"}` — request an immediate state snapshot
   - `{"cmd":"subscribe","rate_hz":60,"events_only":false}` — tune per-client stream rate (`0.2..120` Hz) or subscribe to discrete events only
-  - `{"cmd":"recenter"}` / `{"cmd":"recalibrate"}` — control pose reference / ZUPT bias (returns `"type": "ack"`)
+  - `{"cmd":"recenter"}` / `{"cmd":"recalibrate"}` / `{"cmd":"reload_config"}` — control pose reference, ZUPT bias, or live config reload (returns `"type": "ack"`)
 
 ### Example `state` line
 ```json
@@ -176,7 +228,7 @@ Newline-delimited JSON (`v: 1`), bidirectional:
 
 ## Configuration
 
-Edit `~/.config/xreal-sense/config.toml` (see [`config/example.toml`](config/example.toml) for all keys), then `systemctl --user restart xreal-sense.service`.
+Edit `~/.config/xreal-sense/config.toml` (see [`config/example.toml`](config/example.toml) for all keys), or update keys live with `xreal-sense config set <key> <value>` (or from `xreal-panel`), which saves atomically and hot-reloads the running daemon without a restart.
 
 Key options:
 - `[worn]`: `enabled`, `off_delay_secs` (`5.0`), `upside_down_off_delay_secs` (`2.5`), `on_delay_secs` (`0.6`), `still_gyro_rms` (`0.0022`), `move_gyro_rms` (`0.030`).
@@ -184,6 +236,7 @@ Key options:
 - `[actions.on_put_on]`: `laptop_screen_off_if_auto` (respects `~/.local/state/xreal/auto` and mirror mode).
 - `[idle]`: `inhibit_while_worn` (`true`) — toggles Omarchy Stay Awake while worn; always releases on take-off, unplug, or daemon exit.
 - `[audio]`: `follow_me` (`true`), `switch_mic` (`false`), `xreal_sink_match` (`"XREAL"`), `laptop_sink` (`"audio_effect.j316-convolver"`).
+- `[glasses_control]`: `enabled` (`true`) — allows safe, allowlisted port `52999` optics/spatial/power commands.
 
 ## Optional Read-Only HID Udev Rule
 
