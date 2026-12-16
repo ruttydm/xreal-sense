@@ -1,4 +1,5 @@
 /target
+/panel/build
 Cargo.lock
 *.bin
 *.raw

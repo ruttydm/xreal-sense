@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=XREAL Control Panel
+GenericName=AR Glasses Control Panel
+Comment=Configure XREAL 1S optics, spatial modes, profiles, and xreal-sense automation
+Exec=xreal-panel
+Icon=video-display
+Terminal=false
+Categories=Settings;HardwareSettings;System;
+Keywords=xreal;glasses;ar;optics;dimming;ultrawide;profiles;
+StartupWMClass=xreal-panel
