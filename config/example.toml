@@ -1,0 +1,42 @@
+# xreal-sense configuration (~/.config/xreal-sense/config.toml)
+# Every field is optional; omitted keys fall back to these defaults.
+
+[daemon]
+# Default socket path is $XDG_RUNTIME_DIR/xreal-sense.sock
+imu_port = 52998
+publish_hz = 30.0
+read_timeout_secs = 2.0
+
+[fusion]
+beta = 0.04
+mount_pitch_deg = 0.0
+initial_cal_samples = 250
+zupt_std_threshold = 0.012
+
+[worn]
+enabled = true
+# Continuous dead-stillness (seconds) before triggering take-off actions.
+off_delay_secs = 5.0
+# Faster take-off when set down upside-down and still.
+upside_down_off_delay_secs = 2.5
+# Sustained movement (seconds) before triggering put-on actions.
+on_delay_secs = 0.6
+# Settling window right after plug-in so plugging in on a desk never locks the screen.
+initial_decide_secs = 1.5
+# Motion thresholds (rad/s, m/s^2, deg/s) — refine after live probe on your glasses.
+still_gyro_rms = 0.008
+move_gyro_rms = 0.045
+still_accel_std = 0.06
+still_angle_excursion_deg = 0.20
+move_angle_excursion_deg = 1.5
+
+[actions.on_take_off]
+lock_screen = true
+pause_media = true
+laptop_screen_on = true
+lock_command = ["omarchy", "system", "lock"]
+laptop_on_command = ["xreal", "laptop", "on"]
+
+[actions.on_put_on]
+laptop_screen_off_if_auto = true
+laptop_off_command = ["xreal", "laptop", "off"]

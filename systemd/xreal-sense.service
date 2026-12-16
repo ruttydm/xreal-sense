@@ -1,0 +1,14 @@
+[Unit]
+Description=XREAL 1S IMU sensor and worn-detection daemon
+PartOf=graphical-session.target
+After=graphical-session.target
+
+[Service]
+ExecStart=%h/.local/bin/xreal-sense daemon
+# Idle at 0% CPU when glasses are unplugged (parked on NETLINK_ROUTE).
+MemoryMax=32M
+Restart=on-failure
+RestartSec=3s
+
+[Install]
+WantedBy=graphical-session.target
