@@ -113,6 +113,13 @@ class Backend : public QObject {
     Q_PROPERTY(bool audioFollowMe READ audioFollowMe NOTIFY configChanged)
     Q_PROPERTY(bool audioSwitchMic READ audioSwitchMic NOTIFY configChanged)
     Q_PROPERTY(bool glassesControlEnabled READ glassesControlEnabled NOTIFY configChanged)
+    Q_PROPERTY(bool parallaxEnabled READ parallaxEnabled NOTIFY configChanged)
+    Q_PROPERTY(QString parallaxStyle READ parallaxStyle NOTIFY configChanged)
+    Q_PROPERTY(QString parallaxTracking READ parallaxTracking NOTIFY configChanged)
+    Q_PROPERTY(double parallaxStrength READ parallaxStrength NOTIFY configChanged)
+    Q_PROPERTY(bool parallaxTileShadows READ parallaxTileShadows NOTIFY configChanged)
+    Q_PROPERTY(bool parallaxFloatingGlass READ parallaxFloatingGlass NOTIFY configChanged)
+    Q_PROPERTY(bool parallaxInvert READ parallaxInvert NOTIFY configChanged)
 
     // ---- Profiles ----
     Q_PROPERTY(QVariantList profiles READ profiles NOTIFY profilesChanged)
@@ -218,6 +225,13 @@ public:
     bool audioFollowMe() const { return m_audioFollowMe; }
     bool audioSwitchMic() const { return m_audioSwitchMic; }
     bool glassesControlEnabled() const { return m_glassesControlEnabled; }
+    bool parallaxEnabled() const { return m_parallaxEnabled; }
+    QString parallaxStyle() const { return m_parallaxStyle; }
+    QString parallaxTracking() const { return m_parallaxTracking; }
+    double parallaxStrength() const { return m_parallaxStrength; }
+    bool parallaxTileShadows() const { return m_parallaxTileShadows; }
+    bool parallaxFloatingGlass() const { return m_parallaxFloatingGlass; }
+    bool parallaxInvert() const { return m_parallaxInvert; }
 
     // Profiles getters
     QVariantList profiles() const { return m_profiles; }
@@ -362,6 +376,13 @@ private:
     bool m_audioFollowMe = true;
     bool m_audioSwitchMic = false;
     bool m_glassesControlEnabled = true;
+    bool m_parallaxEnabled = false;
+    QString m_parallaxStyle{"wallpaper"};
+    QString m_parallaxTracking{"spring"};
+    double m_parallaxStrength = 1.0;
+    bool m_parallaxTileShadows = true;
+    bool m_parallaxFloatingGlass = false;
+    bool m_parallaxInvert = false;
 
     // Profiles
     QVariantList m_profiles;

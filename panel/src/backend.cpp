@@ -401,6 +401,15 @@ void Backend::parseConfigJson(const QByteArray &data) {
     const QJsonObject gc = o.value(QStringLiteral("glasses_control")).toObject();
     m_glassesControlEnabled = gc.value(QStringLiteral("enabled")).toBool(true);
 
+    const QJsonObject px = o.value(QStringLiteral("parallax")).toObject();
+    m_parallaxEnabled = px.value(QStringLiteral("enabled")).toBool(false);
+    m_parallaxStyle = px.value(QStringLiteral("style")).toString(QStringLiteral("wallpaper"));
+    m_parallaxTracking = px.value(QStringLiteral("tracking")).toString(QStringLiteral("spring"));
+    m_parallaxStrength = px.value(QStringLiteral("strength")).toDouble(1.0);
+    m_parallaxTileShadows = px.value(QStringLiteral("tile_shadows")).toBool(true);
+    m_parallaxFloatingGlass = px.value(QStringLiteral("floating_glass")).toBool(false);
+    m_parallaxInvert = px.value(QStringLiteral("invert")).toBool(false);
+
     emit configChanged();
 }
 
@@ -452,6 +461,10 @@ void Backend::parseProfilesJson(const QByteArray &data) {
         }
         if (p.contains(QStringLiteral("lock_screen"))) {
             chips << (p.value(QStringLiteral("lock_screen")).toBool() ? QStringLiteral("Auto-Lock") : QStringLiteral("No Auto-Lock"));
+        }
+        if (p.value(QStringLiteral("parallax_enabled")).toBool(false)) {
+            const QString st = p.value(QStringLiteral("parallax_style")).toString(QStringLiteral("wallpaper"));
+            chips << QStringLiteral("3D Parallax (%1)").arg(st);
         }
 
         item.insert(QStringLiteral("chips"), chips);
@@ -571,6 +584,13 @@ void Backend::setConfig(const QString &key, const QString &value) {
     else if (key == QStringLiteral("audio.follow_me")) m_audioFollowMe = b;
     else if (key == QStringLiteral("audio.switch_mic")) m_audioSwitchMic = b;
     else if (key == QStringLiteral("glasses_control.enabled")) m_glassesControlEnabled = b;
+    else if (key == QStringLiteral("parallax.enabled")) m_parallaxEnabled = b;
+    else if (key == QStringLiteral("parallax.style")) m_parallaxStyle = value;
+    else if (key == QStringLiteral("parallax.tracking")) m_parallaxTracking = value;
+    else if (key == QStringLiteral("parallax.strength")) m_parallaxStrength = value.toDouble();
+    else if (key == QStringLiteral("parallax.tile_shadows")) m_parallaxTileShadows = b;
+    else if (key == QStringLiteral("parallax.floating_glass")) m_parallaxFloatingGlass = b;
+    else if (key == QStringLiteral("parallax.invert")) m_parallaxInvert = b;
     emit configChanged();
 
     enqueueCommand({

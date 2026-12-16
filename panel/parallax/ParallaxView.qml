@@ -40,10 +40,12 @@ Window {
                 source: parallax.wallpaperUrl.toString() !== ""
                     ? (parallax.wallpaperUrl.toString() + "?rev=" + parallax.wallpaperRev)
                     : ""
+                sourceSize.width: Math.max(1920, Math.ceil(win.width * 1.25))
+                sourceSize.height: Math.max(1080, Math.ceil(win.height * 1.25))
                 fillMode: Image.PreserveAspectCrop
                 asynchronous: true
                 smooth: true
-                mipmap: true
+                mipmap: false
                 cache: false
             }
 
@@ -59,55 +61,56 @@ Window {
             }
 
             // Mid-depth ambient micro-grid + dust motes plane (1.85x parallax!) for wallpaper_grid
-            Canvas {
-                id: overlayGridCanvas
-                visible: win.showGridOverlay
+            Loader {
+                active: win.showGridOverlay
                 anchors.fill: parent
-                property real dx: win.bgDx * 1.85
-                property real dy: win.bgDy * 1.85
-                property color accent: parallax.accentColor
-                onDxChanged: requestPaint()
-                onDyChanged: requestPaint()
-                onAccentChanged: requestPaint()
-                onVisibleChanged: if (visible) requestPaint()
-                onWidthChanged: if (visible) requestPaint()
-                onHeightChanged: if (visible) requestPaint()
+                sourceComponent: Canvas {
+                    anchors.fill: parent
+                    property real dx: win.bgDx * 1.85
+                    property real dy: win.bgDy * 1.85
+                    property color accent: parallax.accentColor
+                    onDxChanged: requestPaint()
+                    onDyChanged: requestPaint()
+                    onAccentChanged: requestPaint()
+                    onWidthChanged: requestPaint()
+                    onHeightChanged: requestPaint()
 
-                onPaint: {
-                    var ctx = getContext("2d")
-                    ctx.clearRect(0, 0, width, height)
-                    var step = 72
-                    var ox = ((dx % step) + step) % step
-                    var oy = ((dy % step) + step) % step
+                    onPaint: {
+                        var ctx = getContext("2d")
+                        ctx.clearRect(0, 0, width, height)
+                        var step = 72
+                        var ox = ((dx % step) + step) % step
+                        var oy = ((dy % step) + step) % step
 
-                    // Crisp sparse crosshairs on mid-depth plane
-                    ctx.strokeStyle = Qt.rgba(accent.r, accent.g, accent.b, 0.24).toString()
-                    ctx.lineWidth = 1
-                    ctx.beginPath()
-                    for (var gx = ox - step; gx < width + step; gx += step) {
-                        for (var gy = oy - step; gy < height + step; gy += step) {
-                            ctx.moveTo(gx - 4, gy)
-                            ctx.lineTo(gx + 4, gy)
-                            ctx.moveTo(gx, gy - 4)
-                            ctx.lineTo(gx, gy + 4)
-                        }
-                    }
-                    ctx.stroke()
-
-                    // Floating near-plane ambient depth dust motes (2.4x parallax)
-                    var nearDx = win.bgDx * 2.4
-                    var nearDy = win.bgDy * 2.4
-                    for (var i = 0; i < 36; i++) {
-                        var sx = ((i * 197.3 + 53) % 1000) / 1000.0 * width
-                        var sy = ((i * 353.7 + 91) % 1000) / 1000.0 * height
-                        var depth = 0.6 + (i % 4) * 0.35
-                        var px = ((sx + nearDx * depth) % width + width) % width
-                        var py = ((sy + nearDy * depth) % height + height) % height
-                        var rad = 1.1 + (i % 3) * 0.65
-                        ctx.fillStyle = Qt.rgba(accent.r, accent.g, accent.b, 0.14 + (i % 3) * 0.08).toString()
+                        // Crisp sparse crosshairs on mid-depth plane
+                        ctx.strokeStyle = Qt.rgba(accent.r, accent.g, accent.b, 0.24).toString()
+                        ctx.lineWidth = 1
                         ctx.beginPath()
-                        ctx.arc(px, py, rad, 0, Math.PI * 2)
-                        ctx.fill()
+                        for (var gx = ox - step; gx < width + step; gx += step) {
+                            for (var gy = oy - step; gy < height + step; gy += step) {
+                                ctx.moveTo(gx - 4, gy)
+                                ctx.lineTo(gx + 4, gy)
+                                ctx.moveTo(gx, gy - 4)
+                                ctx.lineTo(gx, gy + 4)
+                            }
+                        }
+                        ctx.stroke()
+
+                        // Floating near-plane ambient depth dust motes (2.4x parallax)
+                        var nearDx = win.bgDx * 2.4
+                        var nearDy = win.bgDy * 2.4
+                        for (var i = 0; i < 36; i++) {
+                            var sx = ((i * 197.3 + 53) % 1000) / 1000.0 * width
+                            var sy = ((i * 353.7 + 91) % 1000) / 1000.0 * height
+                            var depth = 0.6 + (i % 4) * 0.35
+                            var px = ((sx + nearDx * depth) % width + width) % width
+                            var py = ((sy + nearDy * depth) % height + height) % height
+                            var rad = 1.1 + (i % 3) * 0.65
+                            ctx.fillStyle = Qt.rgba(accent.r, accent.g, accent.b, 0.14 + (i % 3) * 0.08).toString()
+                            ctx.beginPath()
+                            ctx.arc(px, py, rad, 0, Math.PI * 2)
+                            ctx.fill()
+                        }
                     }
                 }
             }
@@ -117,46 +120,47 @@ Window {
         // STYLE 3: SPATIAL VOID — 3-LAYER 3D STARFIELD ON PURE #000000 OLED
         // (Pure #000000 is optically transparent on birdbath Micro-OLEDs!)
         // ====================================================================
-        Canvas {
-            id: voidCanvas
-            visible: win.isVoidStars
+        Loader {
+            active: win.isVoidStars
             anchors.fill: parent
-            property real dx: win.bgDx
-            property real dy: win.bgDy
-            property color accent: parallax.accentColor
-            property color cyan: parallax.cyanColor
-            property color fg: parallax.fgColor
-            onDxChanged: requestPaint()
-            onDyChanged: requestPaint()
-            onAccentChanged: requestPaint()
-            onVisibleChanged: if (visible) requestPaint()
-            onWidthChanged: if (visible) requestPaint()
-            onHeightChanged: if (visible) requestPaint()
+            sourceComponent: Canvas {
+                anchors.fill: parent
+                property real dx: win.bgDx
+                property real dy: win.bgDy
+                property color accent: parallax.accentColor
+                property color cyan: parallax.cyanColor
+                property color fg: parallax.fgColor
+                onDxChanged: requestPaint()
+                onDyChanged: requestPaint()
+                onAccentChanged: requestPaint()
+                onWidthChanged: requestPaint()
+                onHeightChanged: requestPaint()
 
-            onPaint: {
-                var ctx = getContext("2d")
-                ctx.fillStyle = "#000000"
-                ctx.fillRect(0, 0, width, height)
+                onPaint: {
+                    var ctx = getContext("2d")
+                    ctx.fillStyle = "#000000"
+                    ctx.fillRect(0, 0, width, height)
 
-                // 3 distinct depth planes (far 0.45x, mid 1.15x, near 2.3x)
-                var layers = [
-                    { count: 70, factor: 0.45, radius: 1.0, alpha: 0.35, tint: fg },
-                    { count: 48, factor: 1.15, radius: 1.6, alpha: 0.55, tint: accent },
-                    { count: 26, factor: 2.30, radius: 2.4, alpha: 0.72, tint: cyan }
-                ]
+                    // 3 distinct depth planes (far 0.45x, mid 1.15x, near 2.3x)
+                    var layers = [
+                        { count: 70, factor: 0.45, radius: 1.0, alpha: 0.35, tint: fg },
+                        { count: 48, factor: 1.15, radius: 1.6, alpha: 0.55, tint: accent },
+                        { count: 26, factor: 2.30, radius: 2.4, alpha: 0.72, tint: cyan }
+                    ]
 
-                for (var l = 0; l < layers.length; l++) {
-                    var cfg = layers[l]
-                    for (var i = 0; i < cfg.count; i++) {
-                        var seed = (l + 1) * 131 + i
-                        var bx = ((seed * 269.73) % 1000) / 1000.0 * width
-                        var by = ((seed * 521.41) % 1000) / 1000.0 * height
-                        var px = ((bx + dx * cfg.factor) % width + width) % width
-                        var py = ((by + dy * cfg.factor) % height + height) % height
-                        ctx.fillStyle = Qt.rgba(cfg.tint.r, cfg.tint.g, cfg.tint.b, cfg.alpha).toString()
-                        ctx.beginPath()
-                        ctx.arc(px, py, cfg.radius, 0, Math.PI * 2)
-                        ctx.fill()
+                    for (var l = 0; l < layers.length; l++) {
+                        var cfg = layers[l]
+                        for (var i = 0; i < cfg.count; i++) {
+                            var seed = (l + 1) * 131 + i
+                            var bx = ((seed * 269.73) % 1000) / 1000.0 * width
+                            var by = ((seed * 521.41) % 1000) / 1000.0 * height
+                            var px = ((bx + dx * cfg.factor) % width + width) % width
+                            var py = ((by + dy * cfg.factor) % height + height) % height
+                            ctx.fillStyle = Qt.rgba(cfg.tint.r, cfg.tint.g, cfg.tint.b, cfg.alpha).toString()
+                            ctx.beginPath()
+                            ctx.arc(px, py, cfg.radius, 0, Math.PI * 2)
+                            ctx.fill()
+                        }
                     }
                 }
             }
@@ -165,84 +169,85 @@ Window {
         // ====================================================================
         // STYLE 4: CYBER HORIZON — 3D PERSPECTIVE FLOOR & CEILING GRID
         // ====================================================================
-        Canvas {
-            id: cyberCanvas
-            visible: win.isCyberGrid
+        Loader {
+            active: win.isCyberGrid
             anchors.fill: parent
-            property real dx: win.bgDx
-            property real dy: win.bgDy
-            property real roll: parallax.rollDeg
-            property color bg: parallax.bgColor
-            property color accent: parallax.accentColor
-            property color cyan: parallax.cyanColor
-            onDxChanged: requestPaint()
-            onDyChanged: requestPaint()
-            onRollChanged: requestPaint()
-            onAccentChanged: requestPaint()
-            onVisibleChanged: if (visible) requestPaint()
-            onWidthChanged: if (visible) requestPaint()
-            onHeightChanged: if (visible) requestPaint()
+            sourceComponent: Canvas {
+                anchors.fill: parent
+                property real dx: win.bgDx
+                property real dy: win.bgDy
+                property real roll: parallax.rollDeg
+                property color bg: parallax.bgColor
+                property color accent: parallax.accentColor
+                property color cyan: parallax.cyanColor
+                onDxChanged: requestPaint()
+                onDyChanged: requestPaint()
+                onRollChanged: requestPaint()
+                onAccentChanged: requestPaint()
+                onWidthChanged: requestPaint()
+                onHeightChanged: requestPaint()
 
-            onPaint: {
-                var ctx = getContext("2d")
-                ctx.fillStyle = "#000000"
-                ctx.fillRect(0, 0, width, height)
+                onPaint: {
+                    var ctx = getContext("2d")
+                    ctx.fillStyle = "#000000"
+                    ctx.fillRect(0, 0, width, height)
 
-                ctx.save()
-                ctx.translate(width * 0.5, height * 0.5)
-                ctx.rotate(-roll * Math.PI / 180.0 * 0.5)
-                ctx.translate(-width * 0.5, -height * 0.5)
+                    ctx.save()
+                    ctx.translate(width * 0.5, height * 0.5)
+                    ctx.rotate(-roll * Math.PI / 180.0 * 0.5)
+                    ctx.translate(-width * 0.5, -height * 0.5)
 
-                var vpX = width * 0.5 + dx * 2.2
-                var vpY = height * 0.5 + dy * 1.9
+                    var vpX = width * 0.5 + dx * 2.2
+                    var vpY = height * 0.5 + dy * 1.9
 
-                // Soft horizon glow
-                var grad = ctx.createLinearGradient(0, vpY - 120, 0, vpY + 120)
-                grad.addColorStop(0.0, "rgba(0,0,0,0)")
-                grad.addColorStop(0.5, Qt.rgba(accent.r, accent.g, accent.b, 0.16).toString())
-                grad.addColorStop(1.0, "rgba(0,0,0,0)")
-                ctx.fillStyle = grad
-                ctx.fillRect(-100, vpY - 120, width + 200, 240)
+                    // Soft horizon glow
+                    var grad = ctx.createLinearGradient(0, vpY - 120, 0, vpY + 120)
+                    grad.addColorStop(0.0, "rgba(0,0,0,0)")
+                    grad.addColorStop(0.5, Qt.rgba(accent.r, accent.g, accent.b, 0.16).toString())
+                    grad.addColorStop(1.0, "rgba(0,0,0,0)")
+                    ctx.fillStyle = grad
+                    ctx.fillRect(-100, vpY - 120, width + 200, 240)
 
-                // Draw floor (below horizon) and ceiling (above horizon) perspective planes
-                for (var side = -1; side <= 1; side += 2) {
-                    var edgeY = side > 0 ? height + 120 : -120
-                    var planeColor = side > 0 ? accent : cyan
+                    // Draw floor (below horizon) and ceiling (above horizon) perspective planes
+                    for (var side = -1; side <= 1; side += 2) {
+                        var edgeY = side > 0 ? height + 120 : -120
+                        var planeColor = side > 0 ? accent : cyan
 
-                    // Horizontal depth lines (quadratic perspective spacing)
-                    for (var r = 1; r <= 12; r++) {
-                        var t = Math.pow(r / 12.0, 2.0)
-                        var ly = vpY + (edgeY - vpY) * t
-                        ctx.strokeStyle = Qt.rgba(planeColor.r, planeColor.g, planeColor.b, 0.08 + 0.34 * t).toString()
-                        ctx.lineWidth = 1.0 + 0.6 * t
-                        ctx.beginPath()
-                        ctx.moveTo(-120, ly)
-                        ctx.lineTo(width + 120, ly)
-                        ctx.stroke()
+                        // Horizontal depth lines (quadratic perspective spacing)
+                        for (var r = 1; r <= 12; r++) {
+                            var t = Math.pow(r / 12.0, 2.0)
+                            var ly = vpY + (edgeY - vpY) * t
+                            ctx.strokeStyle = Qt.rgba(planeColor.r, planeColor.g, planeColor.b, 0.08 + 0.34 * t).toString()
+                            ctx.lineWidth = 1.0 + 0.6 * t
+                            ctx.beginPath()
+                            ctx.moveTo(-120, ly)
+                            ctx.lineTo(width + 120, ly)
+                            ctx.stroke()
+                        }
+
+                        // Converging radial depth rails
+                        var cols = 16
+                        for (var c = -cols; c <= cols; c++) {
+                            var endX = vpX + c * (width / 7.5)
+                            ctx.strokeStyle = Qt.rgba(planeColor.r, planeColor.g, planeColor.b, 0.24).toString()
+                            ctx.lineWidth = 1.0
+                            ctx.beginPath()
+                            ctx.moveTo(vpX, vpY)
+                            ctx.lineTo(endX, edgeY)
+                            ctx.stroke()
+                        }
                     }
 
-                    // Converging radial depth rails
-                    var cols = 16
-                    for (var c = -cols; c <= cols; c++) {
-                        var endX = vpX + c * (width / 7.5)
-                        ctx.strokeStyle = Qt.rgba(planeColor.r, planeColor.g, planeColor.b, 0.24).toString()
-                        ctx.lineWidth = 1.0
-                        ctx.beginPath()
-                        ctx.moveTo(vpX, vpY)
-                        ctx.lineTo(endX, edgeY)
-                        ctx.stroke()
-                    }
+                    // Crisp horizon line
+                    ctx.strokeStyle = Qt.rgba(accent.r, accent.g, accent.b, 0.55).toString()
+                    ctx.lineWidth = 1.5
+                    ctx.beginPath()
+                    ctx.moveTo(-120, vpY)
+                    ctx.lineTo(width + 120, vpY)
+                    ctx.stroke()
+
+                    ctx.restore()
                 }
-
-                // Crisp horizon line
-                ctx.strokeStyle = Qt.rgba(accent.r, accent.g, accent.b, 0.55).toString()
-                ctx.lineWidth = 1.5
-                ctx.beginPath()
-                ctx.moveTo(-120, vpY)
-                ctx.lineTo(width + 120, vpY)
-                ctx.stroke()
-
-                ctx.restore()
             }
         }
 

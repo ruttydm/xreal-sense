@@ -5,8 +5,9 @@ After=graphical-session.target
 
 [Service]
 ExecStart=%h/.local/bin/xreal-sense daemon
-# Idle at 0% CPU when glasses are unplugged (parked on NETLINK_ROUTE).
-MemoryMax=32M
+# Idle at 0% CPU and ~3 MB RSS when glasses are unplugged (parked on NETLINK_ROUTE).
+# Headroom accommodates the optional GPU `xreal-parallax` layer when enabled.
+MemoryMax=512M
 Restart=on-failure
 RestartSec=3s
 

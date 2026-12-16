@@ -436,6 +436,102 @@ ApplicationWindow {
                         }
                     }
 
+                    // ---- 3D Parallax Desktop (Hyprland) Card ----
+                    Card {
+                        title: "3D Parallax Desktop (Hyprland)"
+                        subtitle: "Head-tracked multi-plane depth behind crisp 120 Hz Hyprland tiles (XREAL display only; auto-stops when unplugged)."
+
+                        ToggleRow {
+                            label: "Enable 3D Parallax layer"
+                            description: "Runs GPU LayerBottom parallax behind your windows driven by 60 Hz IMU tracking"
+                            checked: backend.parallaxEnabled
+                            onToggled: function(v) { backend.setConfig("parallax.enabled", v ? "true" : "false") }
+                        }
+
+                        Rectangle { Layout.fillWidth: true; height: 1; color: backend.border; opacity: 0.6 }
+
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            spacing: 6
+                            Text {
+                                text: "Background Depth Style"
+                                color: backend.fg
+                                font.pixelSize: 13
+                                font.weight: Font.Medium
+                            }
+                            SegmentedBar {
+                                interactive: backend.parallaxEnabled
+                                value: backend.parallaxStyle
+                                options: [
+                                    { value: "wallpaper", label: "Wallpaper" },
+                                    { value: "wallpaper_grid", label: "Wallpaper + Grid" },
+                                    { value: "void_stars", label: "Void Stars" },
+                                    { value: "cyber_grid", label: "Cyber Horizon" }
+                                ]
+                                onSelected: function(v) { backend.setConfig("parallax.style", v) }
+                            }
+                        }
+
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            spacing: 6
+                            Text {
+                                text: "Head-Tracking Feel"
+                                color: backend.fg
+                                font.pixelSize: 13
+                                font.weight: Font.Medium
+                            }
+                            SegmentedBar {
+                                interactive: backend.parallaxEnabled
+                                value: backend.parallaxTracking
+                                options: [
+                                    { value: "spring", label: "Spring (Drift-Free)" },
+                                    { value: "anchor", label: "Anchor-Locked" }
+                                ]
+                                onSelected: function(v) { backend.setConfig("parallax.tracking", v) }
+                            }
+                        }
+
+                        StepSlider {
+                            label: "Depth Strength"
+                            minimum: 2
+                            maximum: 20
+                            value: Math.round(backend.parallaxStrength * 10)
+                            valueText: (previewValue / 10).toFixed(1) + "×"
+                            leftHint: "Subtle"
+                            centerHint: "Balanced"
+                            rightHint: "Deep"
+                            interactive: backend.parallaxEnabled
+                            onCommitted: function(v) { backend.setConfig("parallax.strength", (v / 10).toFixed(1)) }
+                        }
+
+                        Rectangle { Layout.fillWidth: true; height: 1; color: backend.border; opacity: 0.6 }
+
+                        ToggleRow {
+                            label: "Floating-tile cast shadows"
+                            description: "Draw soft head-shifted drop shadows beneath Hyprland windows (active & floating tiles elevate higher)"
+                            checked: backend.parallaxTileShadows
+                            interactive: backend.parallaxEnabled
+                            onToggled: function(v) { backend.setConfig("parallax.tile_shadows", v ? "true" : "false") }
+                        }
+
+                        ToggleRow {
+                            label: "Floating glass boost"
+                            description: "Opt-in wider gaps (8/18 px), 10 px rounding, and subtle inactive translucency while active (restored when off)"
+                            checked: backend.parallaxFloatingGlass
+                            interactive: backend.parallaxEnabled
+                            onToggled: function(v) { backend.setConfig("parallax.floating_glass", v ? "true" : "false") }
+                        }
+
+                        ToggleRow {
+                            label: "Invert parallax direction"
+                            description: "Swap 'window into world' vs 'floating canvas' feel"
+                            checked: backend.parallaxInvert
+                            interactive: backend.parallaxEnabled
+                            onToggled: function(v) { backend.setConfig("parallax.invert", v ? "true" : "false") }
+                        }
+                    }
+
                     // ---- Display & Screens Card (xreal) ----
                     Card {
                         title: "Display & Screens"
