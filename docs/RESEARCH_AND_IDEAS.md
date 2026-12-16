@@ -175,6 +175,35 @@ Verified directly on hardware via `xreal-sense probe --sniff-control` and target
    - **Calmly worn in reclined chair:** 50 ms-averaged gyro RMS = `~0.007–0.017 rad/s` (quietest 50 ms bucket `0.00240`), `accel_std = 0.048–0.084 m/s²`.
    - Default thresholds set cleanly in the gap (`still_gyro_rms = 0.0022`, `still_accel_std = 0.045`, `still_angle_excursion_deg = 0.18`).
 
+### 4.1 Verified Port `52999` Capabilities & Implemented Controls (fw `1.9.1.20260914175625`)
+Probing 32 read-only `Get*` RPCs returned `OK` on 31/32 (only `NRLedGetEnable` `10058` returned `ERR(1)`):
+- **Identity & Thermal (read-only):** Product `XREAL 1S`, HW `GF_6`, System `15.1.03.603_20260914`, SW `1.9.1.20260914175625`, DSP `15.A.01.097_20250430`, X1 chip temp `~56–60 °C`, Audio Protocol `UAC` (`10091`) & Amp Volume `100%` (`10218` — intentionally kept read-only so Linux USB audio cannot be broken).
+- **Allowlisted Safe Controls (`[glasses_control] enabled = true`, `src/control.rs`):**
+  - **Brightness** (`10011` / `10012`): `0..9` (10 steps), verified live write roundtrip (`9 → 8 → 9`).
+  - **Electrochromic Dimming** (`10022` / `10023`, raw `10119`): official XREAL OSD levels `Clear` (`0`), `Shade` (`1`), `Theater` (`2`, raw `253/255`).
+  - **Color Temperature** (`10271` / `10272`): `0..8` (`Warmer ← 4 Standard → Cooler`).
+  - **UltraWide Mode** (`10277` / `10278`): `Off` (`16:9`) / `On` (`21:9` virtual monitor, brief ~2 s DP reconnect).
+  - **Stabilizer / EIS** (`0x28a6` / `0x28a7`): `On` / `Off`.
+  - **3D Input Mode** (`10273` / `10274`): `2D` (`0`) / `3D SBS` (`1`). *(Future check: probe whether fw `1.9.1` exposes additional enum values on `10274` for Half-SBS or on-chip `Real 3D`.)*
+  - **Auto Shutdown** (`10246` / `10247`, secs `10005`): `30s` (`0`), `5m` (`1`), `10m` (`2`), `20m` (`3`), `1h` (`4`), `Never` (`5`).
+  - **Proximity Auto-Sleep** (`10008` / `10009`): `On` / `Off`.
+  - **Recenter** (`10279`): one-shot X1 spatial recenter, paired with daemon relative-pose recenter.
+- **Permanently excluded:** firmware flash, reboot (`10034`), shutdown (`10035`), storage wipe (`10234`/`10235`), and audio protocol switching (`10092`).
+- **Implemented UI & Desktop Integration:**
+  - **Named Profiles** (`~/.config/xreal-sense/profiles.toml`, `xreal-sense profile list|save|apply|delete`): snapshots hardware + `xreal` display + `xreal-sense` automation settings and diffs before writing so unchanged `ultrawide`/`mode_3d` flags never trigger unnecessary DisplayPort reconnects.
+  - **Live Config Hot-Reload** (`xreal-sense config get|set`, `reload_config` Unix IPC): atomically saves `config.toml` and reloads the running daemon whether glasses are connected or unplugged.
+  - **Two-Tier Omarchy UI:** upgraded `~/.config/omarchy/plugins/ruttydm.xreal/BarWidget.qml` to native Omarchy `Panel` + `KeyboardPanel` (profile pills, brightness slider, dimming `Clear/Shade/Theater`, UltraWide/Stabilizer/Recenter + existing display controls) and built the standalone C++/Qt6 Quick **`xreal-panel`** Control Panel (`panel/` → `~/.local/bin/xreal-panel`, live-themed via `omarchy theme color --all`, 15 Hz Unix socket telemetry).
+  - **Laptop Keyboard Brightness Keys:** added `xreal-sense glasses step brightness|dimmer up|down|min|max --osd` (with `flock` serialization and native `omarchy osd -i brightness -p <pct>`) and routed `XF86MonBrightnessUp/Down` (`F1/F2`, `Shift+F1/F2`, `Alt+F1/F2`) in `~/.config/hypr/bindings.lua` via `hl.get_active_monitor()` so brightness keys control the glasses when focused and fall back to `omarchy brightness display` on the laptop/external monitor.
+
+### 4.2 Asahi Linux (`apple-dcp`) Lock-Screen & DPMS Hotplug Lessons
+Verified from `journalctl` and kernel `apple-dcp` logs on MacBook Pro M1:
+1. **DPMS sleep drops DisplayPort HPD while USB stays attached:** when Omarchy's lock screen enters DPMS-off (~7 s after locking), `apple-dcp` (`289c00000.dcp`) emits `dcp_hotplug() connected:0` on the glasses' DP output even though USB `3318:043e` remains plugged in. If `eDP-1` is off, Hyprland briefly hits 0 outputs (`FALLBACK`). If the bar widget treats that DPMS drop as a physical unplug/replug, it triggers an infinite ~8 s `disconnected` (wake `eDP-1` + DP) → `connected` (kill `eDP-1`) → DPMS-off loop.
+2. **3-layer defense implemented:**
+   - `xreal-sense` (`src/actions.rs`, `src/worn.rs`): 2.5 s post-take-off settling cooldown against bumps; 400 ms settle delay between `xreal laptop on` and `omarchy system lock`; skips re-locking if already locked; `put_on` never turns off `eDP-1` or acquires Stay Awake while `omarchy-hyprland-session-locked` is active.
+   - `~/.local/bin/xreal`: exposes `locked` and `usb` (`3318`) in `xreal status`; `xreal connected` exits while locked (and skips disabling laptop screen when `worn == not_worn`); `xreal disconnected` ignores DPMS drops while locked if USB `3318` is still attached.
+   - `ruttydm.xreal/BarWidget.qml`: guards `connected`/`disconnected`/`reapply` using `locked` and `usb`.
+3. **Rare `apple-dcp` handshake glitch (`failed to parse modes`):** if a hasty replug leaves `DP-1` at `0×0` with 0 modes (`apple-dcp: failed to parse modes`), unplugging for ~3 s and replugging cleanly resets Type-C DP alt-mode EDID negotiation.
+
 ### Notable Community References
 - [`kevindurb/xreal-linux`](https://github.com/kevindurb/xreal-linux) — XREAL 1S (`3318:043e`, `bcdDevice 4.09`) SteamVR driver, axis map, and full decoded XREAL message-ID catalog.
 - [`0xcaff/xr-tools`](https://github.com/0xcaff/xr-tools) — Rust `xreal_one_driver` + `xreal_one_ctl` (`52998`/`52999` + Eye camera).
@@ -288,8 +317,9 @@ Tailored directly to your Omarchy + Superwhisper + multi-agent terminal setup:
   - Dim room at night → drop brightness + `Lightest` or `Middle` tint.
   - Also expose manual brightness slider + 3-way tint picker directly in the `ruttydm.xreal` bar popup and wire Hyprland brightness keys when the glasses are focused.
 
-#### 19. "Reality Peek" Auto-Transparency *(Opt-in `52999` writes)*
-- **Idea:** When working in `Dimmest` tint (dark sunglasses mode for deep contrast), looking sharply down at your MacBook keyboard/desk (`pitch < -30°`) or turning far away from the anchored screen (`|yaw| > 45°`) temporarily drops electrochromic tint to `Lightest` (clear glass) so you can see the real world immediately, then restores `Dimmest` when you look back at your workspace.
+#### 19. "Reality Peek" Auto-Transparency *(Built-in for Anchor mode; host extension only needed for Follow mode)*
+- **Hardware note:** The XREAL 1S already has built-in **Auto Transparency** (`OSD → Spatial Screen → Auto Transparency`, enabled by default), which automatically clears the electrochromic lenses when you look away from the screen in **Anchor (3DoF)** mode.
+- **Host-side gap it could still fill:** Built-in Auto Transparency only works in Anchor mode (not Follow mode). If you use **Follow mode**, `xreal-sense` could optionally watch absolute gravity pitch (`pitch < -30°` when glancing down at your keyboard/desk) to temporarily drop dimming to `Clear` and restore `Theater` when you look back up — or expose a hotkey/quick-peek toggle.
 
 #### 20. Deep Focus Mode Tied to Lens Tint *(Opt-in `52999` or bar toggle)*
 - **Idea:** One toggle in the bar widget (or switching tint to `Dimmest`): darkens the electrochromic lenses, enables Do-Not-Disturb notifications, dims/disables the laptop screen, and optionally starts focus audio — physical sensory isolation in one click.
@@ -362,29 +392,60 @@ Cyberpunk / Kiroshi-optics-style workflows built strictly on real hardware and s
 
 ---
 
-### 5.7 Quick Comparison Matrix (Suggestions)
+### 5.7 Stereoscopic 3D, Real 3D, WebGL Holograms & Spatial Media *(Suggestions Only)*
 
-| Idea | Needs `52999` Writes? | Effort | Daily Utility |
-| --- | --- | --- | --- |
-| Worn detection + lock/pause/laptop *(core deliverable)* | No | Low | Very High |
-| Smart idle inhibit while worn | No | Very Low | Very High |
-| Audio follow-me (Bose ↔ laptop) | No | Low | High |
-| Lid-angle clamshell / headless cyberdeck (`aop-sensors-las`) | No | Low | High |
-| True Tone white-point sync (`in_colortemp_input` + `hyprsunset`) | No | Low | High |
-| True Floating Hologram Mode (`#000000` Holo theme + `Lightest`) | Optional (tint) | Low | High / Cool |
-| "Jack Out" dead-man's switch (`ssh-add -D`, clipboard clear, lock) | No | Very Low | High |
-| Quickhack radial wheel (zero-drift gaze flick in Quickshell) | No | Medium | High / Cool |
-| Kiroshi scanner (optic zoom + glance-up tactical telemetry HUD) | No | Medium | High |
-| Self-calibrating Look-to-Focus + MAGIC gaze-warp (21:9 Anchor) | No | Medium | Very High |
-| Head-nudged Hyprland scrolling tape (120 Hz 16:10) | No | Medium | High |
-| Live peripheral data ticker (`#000000` Quickshell strip) | No | Low | Medium |
-| Spatial multi-agent cockpit + Superwhisper temple PTT | Passive check / opt-in | Medium | Very High |
-| Travel-proof differential IMU (`glasses - laptop`) | No | Medium | Medium (High if traveling) |
-| Bar brightness slider + 3-step electrochromic dimmer | **Yes (opt-in)** | Low | Very High |
-| MacBook ALS auto-brightness & auto-dimming | **Yes (opt-in)** | Low | High |
-| Reality Peek (auto-clear lenses on look-down / look-away) | **Yes (opt-in)** | Low | High |
-| 20-20-20 eye break (with auto-clear lenses) & posture coach | Optional | Low | Medium |
-| On-host thermal gyro-bias learning | No | Low | High (improves focus) |
-| OpenTrack UDP 4242 bridge + 3D SBS toggle | Optional (SBS) | Low | Niche / Fun |
-| PipeWire HRTF head-tracked spatial audio | No | High | Experimental / Awesome |
-| XREAL Eye glance-to-OCR & peripheral presence alert | Camera (`52997`) | High | Future (needs Eye hardware) |
+The XREAL 1S has **1920×1200 per-eye Sony Micro-OLED panels** (`3840×1200` binocular) and two complementary 3D paths that run natively on Apple Silicon Linux without needing x86 SteamVR:
+
+#### 35. On-Glasses "Real 3D" (Live 2D → 3D on the X1 Chip) *(Zero Host CPU/GPU)*
+- **Capability:** The XREAL 1S X1 chip converts any regular 2D video, stream, photo, or game into real-time stereoscopic 3D locally (`OSD → Spatial Screen → 3D Mode → Real 3D` with adjustable depth strengths).
+- **Future `xreal-sense` enhancement:** Probe whether `NRGlassesSetInputMode` (`10274`) or a companion RPC exposes `Half SBS` / `Real 3D` / depth strength directly over port `52999` so it can be toggled from `xreal-panel` and saved into profiles.
+
+#### 36. `xreal-cinema` Auto-3D & Head-Tracked VR180 / 360° Player (`mpv`) *(Opt-in `52999` 3D SBS)*
+- **Native 3D Cinema:** Full-SBS (`3840×1080`, zero horizontal compression) and Half-SBS (`1920×1080`) route each half cleanly to one eye with zero crosstalk. `mpv` natively handles SBS, Over-Under (`--vf=stereo3d`), and converted iPhone/Vision Pro spatial videos.
+- **Auto-switching wrapper (`xreal-cinema <file>`):** Detect 3D layout from filename/metadata, save current profile, switch glasses to `3D SBS` + `Theater` dimming, fullscreen `mpv` on the glasses output, and cleanly restore `2D` + previous profile on exit.
+- **Head-tracked VR180 3D / 360°:** Drive `mpv`'s `v360` video filter live from `$XDG_RUNTIME_DIR/xreal-sense.sock` via `mpv`'s JSON IPC socket (`yaw/pitch/roll` at 60–120 Hz) for smooth native aarch64 VR180/360° playback.
+
+#### 37. True Binocular 3D WebGL / Holograms / Gaussian Splats (`xreal-sense` WebSocket Bridge)
+- **Idea:** Add a lightweight local WebSocket bridge (`ws://127.0.0.1:...`) streaming `xreal-sense` orientation at 60–120 Hz to fullscreen Chromium / Qt Quick 3D apps rendering `StereoCamera` side-by-side in 3D SBS mode.
+- **Why it's uniquely powerful on M1 Linux:** Zero Monado/OpenXR/x86 overhead, full native Apple M1 GPU performance, and because `#000000` is optically transparent on birdbath Micro-OLEDs (with `Clear` lens tint):
+  - **True 3D Floating Holograms:** real Z-depth UIs, 3D Tailscale/agent fleet graphs, or audio visualizers floating directly in your physical room.
+  - **3D Gaussian Splats & Models:** inspect `.splat` / `.ply` / `.glb` scenes in true binocular depth with 3DoF head tracking.
+
+#### 38. Native Stereoscopic 3D Gaming & Emulators on Apple M1
+- Several Linux aarch64 emulators support **Side-by-Side 3D output** out of the box:
+  - **Azahar / Citra (Nintendo 3DS):** native stereo 3DS games on giant crisp OLED panels.
+  - **Dolphin (GameCube / Wii)** and **PPSSPP:** built-in SBS 3D rendering modes.
+- Pair with the **OpenTrack UDP (`127.0.0.1:4242`)** bridge for head-tracked cockpit/camera views in supported Linux sims.
+- *OpenXR / Monado caveat:* Monado runs basic OpenXR demos on Linux aarch64, whereas mainstream PCVR titles remain x86_64/SteamVR-bound — making **SBS + `xreal-sense` IMU** the cleanest high-FPS 3D path on Asahi Linux.
+
+---
+
+### 5.8 Status & Quick Comparison Matrix
+
+| Feature / Idea | Status | Needs `52999` Writes? | Effort | Daily Utility |
+| --- | --- | --- | --- | --- |
+| Worn detection + lock/pause/laptop *(core deliverable)* | **✅ Implemented** | No | Low | Very High |
+| Smart idle inhibit while worn | **✅ Implemented** | No | Very Low | Very High |
+| Audio follow-me (Bose ↔ laptop, protects BT/AirPlay/headphones) | **✅ Implemented** | No | Low | High |
+| Safe port `52999` controls + named profiles + live hot-reload | **✅ Implemented** | Yes (allowlisted) | Medium | Very High |
+| Bar `KeyboardPanel` + standalone Qt6 `xreal-panel` Control Panel | **✅ Implemented** | Yes (allowlisted) | Medium | Very High |
+| Laptop keyboard brightness keys (`F1/F2`) → XREAL + Omarchy OSD | **✅ Implemented** | Yes (allowlisted) | Low | Very High |
+| True Tone white-point sync (`in_colortemp_input` + `hyprsunset`) | *Skipped (using Omarchy Nightlight)* | No | Low | — |
+| Reality Peek in Follow mode *(Anchor mode already has built-in Auto Transparency)* | Suggestion | Yes (allowlisted) | Low | Medium |
+| Self-calibrating Look-to-Focus + MAGIC gaze-warp (21:9 Anchor) | Suggestion | No | Medium | Very High |
+| Quickhack radial wheel (zero-drift gaze flick in Quickshell) | Suggestion | No | Medium | High / Cool |
+| `xreal-cinema` 3D SBS / VR180 `mpv` + WebSocket 3D WebGL holograms | Suggestion | Optional (SBS) | Low–Med | High / Fun |
+| Stereoscopic 3D emulators (Azahar 3DS, Dolphin, PPSSPP) + OpenTrack | Suggestion | Optional (SBS) | Low | Niche / Fun |
+| Lid-angle clamshell / headless cyberdeck (`aop-sensors-las`) | Suggestion | No | Low | High |
+| True Floating Hologram Mode (`#000000` Holo theme + `Clear` tint) | Suggestion | Optional (tint) | Low | High / Cool |
+| "Jack Out" dead-man's switch (`ssh-add -D`, clipboard clear, lock) | Suggestion | No | Very Low | High |
+| Kiroshi scanner (optic zoom + glance-up tactical telemetry HUD) | Suggestion | No | Medium | High |
+| Head-nudged Hyprland scrolling tape (120 Hz 16:10) | Suggestion | No | Medium | High |
+| Live peripheral data ticker (`#000000` Quickshell strip) | Suggestion | No | Low | Medium |
+| Spatial multi-agent cockpit + Superwhisper temple PTT | Suggestion | Passive / opt-in | Medium | Very High |
+| Travel-proof differential IMU (`glasses - laptop`) | Suggestion | No | Medium | Medium (High if traveling) |
+| MacBook ALS auto-brightness & auto-dimming | Suggestion | Yes (allowlisted) | Low | High |
+| 20-20-20 eye break (with auto-clear lenses) & posture coach | Suggestion | Optional | Low | Medium |
+| On-host thermal gyro-bias learning | Suggestion | No | Low | High (improves focus) |
+| PipeWire HRTF head-tracked spatial audio | Suggestion | No | High | Experimental / Awesome |
+| XREAL Eye glance-to-OCR & peripheral presence alert | Future | Camera (`52997`) | High | Future (needs Eye hardware) |
