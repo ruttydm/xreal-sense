@@ -1,0 +1,527 @@
+#!/usr/bin/node
+// holofact-view — Full-SBS 3D / 2.5D Holofact launcher, local server, WS head-pose
+// bridge, single-file packer, and headless GPU optical auditor for XREAL 1S.
+
+import { spawn } from "node:child_process";
+import crypto from "node:crypto";
+import fs from "node:fs";
+import http from "node:http";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+import { runHeadlessAudit } from "../lib/auditor.mjs";
+import {
+  DisplayLifecycle,
+  buildBrowserArgs,
+  discoverBrowser,
+  prepareBrowserProfileDir,
+} from "../lib/lifecycle.mjs";
+import { packHolofactHtml } from "../lib/packer.mjs";
+import { SenseWsBridge } from "../lib/ws-bridge.mjs";
+
+const MIME = {
+  ".html": "text/html; charset=utf-8",
+  ".js": "application/javascript; charset=utf-8",
+  ".mjs": "application/javascript; charset=utf-8",
+  ".css": "text/css; charset=utf-8",
+  ".json": "application/json; charset=utf-8",
+  ".svg": "image/svg+xml",
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".webp": "image/webp",
+  ".wasm": "application/wasm",
+  ".glb": "model/gltf-binary",
+  ".gltf": "model/gltf+json",
+};
+
+function resolveRuntimeDir() {
+  const selfDir = path.dirname(fs.realpathSync(fileURLToPath(import.meta.url)));
+  const repoRuntime = path.resolve(selfDir, "../runtime");
+  if (fs.existsSync(path.join(repoRuntime, "holofact-core.js"))) {
+    return repoRuntime;
+  }
+  const dataHome = process.env.XDG_DATA_HOME || path.join(os.homedir(), ".local/share");
+  const installed = path.join(dataHome, "holofacts/runtime");
+  if (fs.existsSync(path.join(installed, "holofact-core.js"))) {
+    return installed;
+  }
+  return repoRuntime;
+}
+
+function resolveThreePath(runtimeDir) {
+  const localThree = path.join(runtimeDir, "three.min.js");
+  if (fs.existsSync(localThree)) return localThree;
+  const omarchyThree = "/usr/share/omarchy/default/games/vibes/three.min.js";
+  if (fs.existsSync(omarchyThree)) return omarchyThree;
+  return localThree;
+}
+
+function printUsage() {
+  process.stdout.write(`Usage:
+  holofact-view <file.html> [options]
+  holofact-view --audit <file.html> [--all-steps] [--out-sbs <png>] [--out-mono <png>]
+  holofact-view --pack  <file.html> [--out <path>] [--cdn-three]
+  holofact-view --recover
+
+Viewing options:
+  --mode auto|sbs|mono|anaglyph|tb  Render mode (default: auto)
+  --dimmer keep|clear|shade|theater Temporary electrochromic dimmer (default: keep)
+  --clear                           Shortcut for --dimmer clear (transparent AR glass)
+  --no-head-track                   Disable xreal-sense WebSocket head-pose bridge
+  --no-pause-parallax               Keep xreal-parallax running underneath fullscreen
+  --tile [tb|sbs]                   Gate 3 tiled 3D pane on XREAL-EYE (default layout: tb)
+  --timeout <secs>                  Auto-exit safety timer in seconds (0 = unlimited)
+  --browser <path>                  Explicit Chromium/Chrome binary path
+  -h, --help                        Show this help
+`);
+}
+
+function parseArgs(argv) {
+  const opts = {
+    file: null,
+    mode: "auto",
+    dimmer: "keep",
+    headTrack: true,
+    pauseParallax: false,
+    tile: false,
+    tileLayout: "tb",
+    timeoutSecs: 0,
+    browser: null,
+    audit: false,
+    allSteps: false,
+    outSbs: null,
+    outMono: null,
+    pack: false,
+    packOut: null,
+    inlineThree: true,
+    recover: false,
+    help: false,
+  };
+
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    if (a === "-h" || a === "--help") opts.help = true;
+    else if (a === "--mode") opts.mode = argv[++i] || "auto";
+    else if (a === "--dimmer") opts.dimmer = argv[++i] || "keep";
+    else if (a === "--clear") opts.dimmer = "clear";
+    else if (a === "--no-head-track") opts.headTrack = false;
+    else if (a === "--no-pause-parallax") opts.pauseParallax = false;
+    else if (a === "--tile") {
+      opts.tile = true;
+      if (argv[i + 1] === "tb" || argv[i + 1] === "sbs") {
+        opts.tileLayout = argv[++i];
+      }
+    } else if (a === "--timeout") opts.timeoutSecs = Math.max(0, Number(argv[++i]) || 0);
+    else if (a === "--browser") opts.browser = argv[++i] || null;
+    else if (a === "--audit") opts.audit = true;
+    else if (a === "--all-steps") opts.allSteps = true;
+    else if (a === "--out-sbs") opts.outSbs = argv[++i] || null;
+    else if (a === "--out-mono") opts.outMono = argv[++i] || null;
+    else if (a === "--pack") opts.pack = true;
+    else if (a === "--out") opts.packOut = argv[++i] || null;
+    else if (a === "--inline-three") opts.inlineThree = true;
+    else if (a === "--cdn-three") opts.inlineThree = false;
+    else if (a === "--recover") opts.recover = true;
+    else if (!a.startsWith("-") && !opts.file) opts.file = a;
+    else throw new Error(`Unknown option: ${a}`);
+  }
+  return opts;
+}
+
+function injectBootConfig(html, configObj) {
+  const isFullStereo = configObj.mode === "sbs" || configObj.mode === "tb";
+  const veil = isFullStereo
+    ? `<style id="holofact-boot-veil">html,body{margin:0!important;padding:0!important;width:100vw!important;height:100vh!important;background:#000000!important;color-scheme:dark!important;overflow:hidden!important;}</style>\n`
+    : "";
+  const tag = `${veil}<script>window.__HOLOFACT_CONFIG__=${JSON.stringify(configObj)};</script>`;
+  if (/<head[^>]*>/i.test(html)) {
+    return html.replace(/<head[^>]*>/i, (m) => `${m}\n${tag}`);
+  }
+  if (/<\/head>/i.test(html)) {
+    return html.replace(/<\/head>/i, `${tag}\n</head>`);
+  }
+  return `${tag}\n${html}`;
+}
+
+function startLocalServer({
+  htmlPath,
+  runtimeDir,
+  threePath,
+  sessionToken,
+  wsBridge,
+  launchMode,
+  expectWidth = 0,
+  expectHeight = 0,
+  onReadyRequest,
+  onCloseRequest,
+}) {
+  const artifactDir = path.dirname(htmlPath);
+  const server = http.createServer((req, res) => {
+    const url = new URL(req.url || "/", "http://127.0.0.1");
+    const pathname = decodeURIComponent(url.pathname);
+
+    if (pathname === "/__holofact/ready" && req.method === "POST") {
+      if (url.searchParams.get("token") !== sessionToken) {
+        res.writeHead(401);
+        res.end("unauthorized");
+        return;
+      }
+      let body = "";
+      req.on("data", (chunk) => {
+        if (body.length < 4096) body += chunk;
+      });
+      req.on("end", () => {
+        res.writeHead(200, { "Content-Type": "text/plain" });
+        res.end("ready");
+        let parsed = {};
+        try {
+          parsed = JSON.parse(body || "{}");
+        } catch {}
+        onReadyRequest?.(parsed);
+      });
+      return;
+    }
+
+    if (pathname === "/__holofact/close" && req.method === "POST") {
+      if (url.searchParams.get("token") !== sessionToken) {
+        res.writeHead(401);
+        res.end("unauthorized");
+        return;
+      }
+      res.writeHead(200, { "Content-Type": "text/plain" });
+      res.end("closing");
+      onCloseRequest?.();
+      return;
+    }
+
+    if (pathname === "/" || pathname === "/index.html" || pathname === "/holofact-view") {
+      try {
+        const rawHtml = fs.readFileSync(htmlPath, "utf8");
+        const port = server.address().port;
+        const effectiveMode = url.searchParams.get("mode") || launchMode || "auto";
+        const cfg = {
+          mode: effectiveMode,
+          wsUrl: wsBridge ? `ws://127.0.0.1:${port}/ws/pose?token=${sessionToken}` : "",
+          readyUrl: onReadyRequest ? `/__holofact/ready?token=${sessionToken}` : "",
+          closeUrl: `/__holofact/close?token=${sessionToken}`,
+          expectWidth: effectiveMode === "sbs" ? expectWidth : 0,
+          expectHeight: effectiveMode === "sbs" ? expectHeight : 0,
+          file: path.basename(htmlPath),
+        };
+        const html = injectBootConfig(rawHtml, cfg);
+        res.writeHead(200, {
+          "Content-Type": "text/html; charset=utf-8",
+          "Cache-Control": "no-store",
+        });
+        res.end(html);
+      } catch (err) {
+        res.writeHead(500);
+        res.end(String(err.message || err));
+      }
+      return;
+    }
+
+    // Serve `/runtime/*` strictly from runtimeDir (with Omarchy three.min.js fallback)
+    if (pathname.startsWith("/runtime/")) {
+      const rel = pathname.slice("/runtime/".length);
+      if (rel === "three.min.js" && fs.existsSync(threePath)) {
+        res.writeHead(200, {
+          "Content-Type": "application/javascript; charset=utf-8",
+          "Cache-Control": "no-store",
+        });
+        fs.createReadStream(threePath).pipe(res);
+        return;
+      }
+      const target = path.resolve(runtimeDir, rel);
+      if (!target.startsWith(runtimeDir + path.sep) || !fs.existsSync(target) || fs.statSync(target).isDirectory()) {
+        res.writeHead(404);
+        res.end("not found");
+        return;
+      }
+      const ext = path.extname(target).toLowerCase();
+      res.writeHead(200, {
+        "Content-Type": MIME[ext] || "application/octet-stream",
+        "Cache-Control": "no-store",
+      });
+      fs.createReadStream(target).pipe(res);
+      return;
+    }
+
+    // Serve sibling relative assets strictly within the artifact's directory
+    const relAsset = pathname.replace(/^\/+/, "");
+    const assetPath = path.resolve(artifactDir, relAsset);
+    if (
+      assetPath.startsWith(artifactDir + path.sep) &&
+      fs.existsSync(assetPath) &&
+      !fs.statSync(assetPath).isDirectory()
+    ) {
+      const ext = path.extname(assetPath).toLowerCase();
+      res.writeHead(200, {
+        "Content-Type": MIME[ext] || "application/octet-stream",
+        "Cache-Control": "no-store",
+      });
+      fs.createReadStream(assetPath).pipe(res);
+      return;
+    }
+
+    res.writeHead(404);
+    res.end("not found");
+  });
+
+  if (wsBridge) {
+    server.on("upgrade", (req, socket) => wsBridge.handleUpgrade(req, socket));
+  }
+
+  return new Promise((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", () => resolve(server));
+  });
+}
+
+async function main() {
+  let opts;
+  try {
+    opts = parseArgs(process.argv.slice(2));
+  } catch (err) {
+    process.stderr.write(`holofact-view: ${err.message}\n`);
+    printUsage();
+    process.exit(2);
+  }
+
+  if (opts.help) {
+    printUsage();
+    process.exit(0);
+  }
+
+  const runtimeDir = resolveRuntimeDir();
+  const threePath = resolveThreePath(runtimeDir);
+
+  if (opts.recover) {
+    const lifecycle = new DisplayLifecycle({ pauseParallax: opts.pauseParallax });
+    const did = await lifecycle.recoverStaleIfNeeded();
+    process.stdout.write(did ? "Recovered stale holofact-view session.\n" : "No stale state found.\n");
+    process.exit(0);
+  }
+
+  if (!opts.file) {
+    printUsage();
+    process.exit(2);
+  }
+
+  const htmlPath = path.resolve(opts.file);
+  if (!fs.existsSync(htmlPath)) {
+    process.stderr.write(`holofact-view: file not found: ${htmlPath}\n`);
+    process.exit(1);
+  }
+
+  // ---- Pack mode: emit self-contained single-file HTML for T3 Code html_render ----
+  if (opts.pack) {
+    const packed = packHolofactHtml(htmlPath, {
+      runtimeDir,
+      threePath,
+      inlineThree: opts.inlineThree,
+    });
+    if (opts.packOut) {
+      fs.writeFileSync(path.resolve(opts.packOut), packed, "utf8");
+      process.stdout.write(`${path.resolve(opts.packOut)}\n`);
+    } else {
+      process.stdout.write(packed);
+    }
+    process.exit(0);
+  }
+
+  // ---- Audit mode: headless GPU Chrome optical & console verification ----
+  if (opts.audit) {
+    const token = crypto.randomBytes(12).toString("hex");
+    const server = await startLocalServer({
+      htmlPath,
+      runtimeDir,
+      threePath,
+      sessionToken: token,
+      wsBridge: null,
+      launchMode: "sbs",
+    });
+    try {
+      const port = server.address().port;
+      const report = await runHeadlessAudit({
+        baseUrl: `http://127.0.0.1:${port}`,
+        browserPath: opts.browser,
+        allSteps: opts.allSteps,
+        outSbs: opts.outSbs ? path.resolve(opts.outSbs) : null,
+        outMono: opts.outMono ? path.resolve(opts.outMono) : null,
+      });
+      process.stdout.write(JSON.stringify(report, null, 2) + "\n");
+      process.exitCode = report.ok ? 0 : 1;
+    } finally {
+      server.close();
+    }
+    return;
+  }
+
+  // ---- Live interactive viewing mode ----
+  const browser = discoverBrowser(opts.browser);
+  if (!browser) {
+    process.stderr.write(
+      "holofact-view: no Chromium/Chrome browser found (install chromium or google-chrome)\n"
+    );
+    process.exit(1);
+  }
+
+  const lifecycle = new DisplayLifecycle({ pauseParallax: opts.pauseParallax });
+  const token = crypto.randomBytes(16).toString("hex");
+  let profileInfo = null;
+  let server = null;
+  let wsBridge = null;
+  let browserChild = null;
+  let timeoutHandle = null;
+  let shuttingDown = false;
+
+  const killBrowser = async () => {
+    if (!browserChild || browserChild.exitCode !== null || browserChild.signalCode !== null) {
+      return;
+    }
+    try {
+      browserChild.kill("SIGTERM");
+    } catch {}
+    await new Promise((resolve) => {
+      const force = setTimeout(() => {
+        try {
+          browserChild.kill("SIGKILL");
+        } catch {}
+        resolve();
+      }, 1500);
+      browserChild.once("exit", () => {
+        clearTimeout(force);
+        resolve();
+      });
+    });
+  };
+
+  const shutdown = async (exitCode = 0) => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    if (timeoutHandle) clearTimeout(timeoutHandle);
+
+    if (wsBridge) wsBridge.stop();
+
+    // Keep Chrome alive as a pure-#000000 fullscreen veil during `mode-3d off` until DP-1 drops!
+    await lifecycle.restore({ killBrowser });
+
+    if (server) {
+      try {
+        server.close();
+      } catch {}
+    }
+    if (profileInfo?.cleanup && profileInfo.profileDir) {
+      fs.rmSync(profileInfo.profileDir, { recursive: true, force: true });
+    }
+    process.exit(exitCode);
+  };
+
+  for (const sig of ["SIGINT", "SIGTERM", "SIGHUP"]) {
+    process.on(sig, () => {
+      shutdown(0);
+    });
+  }
+
+  try {
+    const plan = await lifecycle.prepare({
+      mode: opts.mode,
+      dimmer: opts.dimmer,
+      tile: opts.tile,
+      tileLayout: opts.tileLayout,
+    });
+
+    profileInfo = prepareBrowserProfileDir({ persistent: plan.fullscreen });
+
+    let resolveReady = null;
+    const readyPromise = new Promise((r) => {
+      resolveReady = r;
+    });
+
+    wsBridge = new SenseWsBridge({
+      token,
+      enabled: opts.headTrack,
+      rateHz: 60,
+      onCloseCommand: () => shutdown(0),
+    });
+    wsBridge.start();
+
+    server = await startLocalServer({
+      htmlPath,
+      runtimeDir,
+      threePath,
+      sessionToken: token,
+      wsBridge,
+      launchMode: plan.launchMode,
+      expectWidth: plan.fullscreen && plan.launchMode === "sbs" ? 3840 : 0,
+      expectHeight: plan.fullscreen && plan.launchMode === "sbs" ? 1080 : 0,
+      onReadyRequest: (meta) => resolveReady?.(meta),
+      onCloseRequest: () => shutdown(0),
+    });
+
+    const port = server.address().port;
+    const url = `http://127.0.0.1:${port}/holofact-view?mode=${plan.launchMode}`;
+    const args = buildBrowserArgs({
+      url,
+      profileDir: profileInfo.profileDir,
+      fullscreen: plan.fullscreen,
+      windowSize: plan.windowSize || null,
+    });
+
+    process.stderr.write(
+      `[holofact-view] ${plan.prewarm ? "Pre-warming" : "Launching"} ${browser.kind} (${plan.launchMode}) -> ${path.basename(htmlPath)}\n`
+    );
+
+    let resolveExited = null;
+    const browserExited = new Promise((r) => {
+      resolveExited = r;
+    });
+
+    browserChild = spawn(browser.path, args, { stdio: "ignore" });
+    browserChild.once("exit", (code, sig) => {
+      resolveExited?.({ exited: true, code, sig });
+      shutdown(0);
+    });
+    browserChild.once("error", (err) => {
+      process.stderr.write(`[holofact-view] browser launch error: ${err.message}\n`);
+      resolveExited?.({ exited: true, err });
+      shutdown(1);
+    });
+
+    if (opts.timeoutSecs > 0) {
+      timeoutHandle = setTimeout(() => {
+        process.stderr.write(`[holofact-view] Safety timeout (${opts.timeoutSecs}s) reached.\n`);
+        shutdown(0);
+      }, opts.timeoutSecs * 1000);
+    }
+
+    if (plan.prewarm) {
+      // Wait for first rendered 3840x1080 frames on invisible HOLOFACT-HOLD before touching glasses!
+      const outcome = await Promise.race([
+        readyPromise.then((meta) => ({ ready: true, meta })),
+        browserExited,
+        new Promise((r) => setTimeout(() => r({ timeout: true }), 3500)),
+      ]);
+      if (outcome?.exited) return;
+      await lifecycle.activate({
+        childPid: browserChild.pid,
+        plan,
+      });
+    } else if (plan.targetMonitor) {
+      await lifecycle.pinWindow({
+        childPid: browserChild.pid,
+        targetMonitor: plan.targetMonitor,
+        fullscreen: plan.fullscreen,
+        windowTag: plan.windowTag,
+      });
+    }
+  } catch (err) {
+    process.stderr.write(`holofact-view: ${err.message || err}\n`);
+    await shutdown(1);
+  }
+}
+
+main();

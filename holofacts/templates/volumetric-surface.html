@@ -1,0 +1,226 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>3D Loss Landscape & Gradient Descent — Holofact</title>
+</head>
+<body>
+  <div id="holofact-root"></div>
+  <script type="module">
+    import { Holofact, THREE } from "/runtime/holofact-stereo.js";
+
+    const hf = Holofact.volumetric({
+      title: "3D Loss Landscape & Gradient Descent",
+      background: "#000000",
+      fov: 40,
+      bloom: true,
+      bloomStrength: 0.3,
+      bloomRadius: 0.28,
+      bloomThreshold: 0.62,
+      headParallax: 0.35,
+      monoHeight: 430,
+      steps: [
+        {
+          title: "1. Non-Convex Loss Surface",
+          subtitle: "Height & color encode objective loss L(θ₁, θ₂)",
+          focus: [0, 0.05, 0],
+          cam: [0.0, 1.35, 3.65],
+        },
+        {
+          title: "2. Saddle Point Escape",
+          subtitle: "Momentum & Adam carry trajectories past flat ridges",
+          focus: [-0.2, 0.12, 0.0],
+          cam: [-1.3, 1.15, 3.25],
+        },
+        {
+          title: "3. Global Minimum Basin",
+          subtitle: "Trajectories converge inside the cyan basin",
+          focus: [0.22, -0.06, 0.1],
+          cam: [1.35, 1.25, 3.75],
+        },
+      ],
+    });
+
+    function lossFn(x, z) {
+      const bowl = 0.19 * (x * x + z * z);
+      const ripples = 0.24 * Math.sin(2.1 * x) * Math.cos(2.0 * z);
+      const basin = -0.58 * Math.exp(-((x - 0.65) ** 2 + (z - 0.22) ** 2) / 0.32);
+      const ridge = 0.26 * Math.exp(-((x + 0.45) ** 2 + (z + 0.25) ** 2) / 0.28);
+      return bowl + ripples + basin + ridge;
+    }
+
+    function gradFn(x, z) {
+      const eps = 0.004;
+      const dx = (lossFn(x + eps, z) - lossFn(x - eps, z)) / (2 * eps);
+      const dz = (lossFn(x, z + eps) - lossFn(x, z - eps)) / (2 * eps);
+      return [dx, dz];
+    }
+
+    // Build parametric loss surface mesh (compact bounds for safe 3D depth)
+    const size = 2.1;
+    const segs = 44;
+    const geo = new THREE.PlaneGeometry(size, size, segs, segs);
+    geo.rotateX(-Math.PI / 2);
+
+    const posAttr = geo.attributes.position;
+    const colors = [];
+    const cLow = new THREE.Color(0x55ead4);
+    const cMid = new THREE.Color(0x4ec4e8);
+    const cHigh = new THREE.Color(0xea546c);
+    const tmpCol = new THREE.Color();
+
+    for (let i = 0; i < posAttr.count; i++) {
+      const x = posAttr.getX(i);
+      const z = posAttr.getZ(i);
+      const y = lossFn(x, z);
+      posAttr.setY(i, y);
+
+      const t = Math.max(0, Math.min(1, (y + 0.55) / 1.15));
+      if (t < 0.5) {
+        tmpCol.copy(cLow).lerp(cMid, t * 2);
+      } else {
+        tmpCol.copy(cMid).lerp(cHigh, (t - 0.5) * 2);
+      }
+      colors.push(tmpCol.r, tmpCol.g, tmpCol.b);
+    }
+    geo.setAttribute("color", new THREE.Float32BufferAttribute(colors, 3));
+    geo.computeVertexNormals();
+
+    const surfaceMat = new THREE.MeshStandardMaterial({
+      vertexColors: true,
+      roughness: 0.42,
+      metalness: 0.2,
+      transparent: true,
+      opacity: 0.72,
+      side: THREE.DoubleSide,
+    });
+    const surface = new THREE.Mesh(geo, surfaceMat);
+    surface.name = "loss-surface";
+    hf.scene.add(surface);
+
+    const wire = new THREE.Mesh(
+      geo,
+      new THREE.MeshBasicMaterial({
+        color: 0x55ead4,
+        wireframe: true,
+        transparent: true,
+        opacity: 0.22,
+      })
+    );
+    wire.position.y = 0.004;
+    wire.name = "loss-wireframe";
+    hf.scene.add(wire);
+
+    // Minimum target beacon
+    const minY = lossFn(0.65, 0.22);
+    const beacon = new THREE.Mesh(
+      new THREE.RingGeometry(0.08, 0.11, 32),
+      new THREE.MeshBasicMaterial({ color: 0x55ead4, side: THREE.DoubleSide })
+    );
+    beacon.rotation.x = -Math.PI / 2;
+    beacon.position.set(0.65, minY + 0.02, 0.22);
+    beacon.name = "min-beacon";
+    hf.scene.add(beacon);
+
+    // Simulated optimizer particles with luminous trails
+    const optimizers = [
+      { name: "Adam", color: 0x55ead4, x0: -0.78, z0: -0.62, lr: 0.48, beta: 0.82 },
+      { name: "Momentum", color: 0xf2b84b, x0: -0.68, z0: 0.52, lr: 0.42, beta: 0.88 },
+      { name: "SGD", color: 0xc97be8, x0: 0.15, z0: -0.76, lr: 0.34, beta: 0.35 },
+    ];
+
+    const orbGeo = new THREE.SphereGeometry(0.055, 16, 16);
+    const runners = optimizers.map((opt) => {
+      const orb = new THREE.Mesh(orbGeo, new THREE.MeshBasicMaterial({ color: opt.color }));
+      orb.name = `opt-${opt.name}`;
+      hf.scene.add(orb);
+
+      const maxPts = 42;
+      const trailPositions = new Float32Array(maxPts * 3);
+      const trailGeo = new THREE.BufferGeometry();
+      trailGeo.setAttribute("position", new THREE.BufferAttribute(trailPositions, 3));
+      const trail = new THREE.Line(
+        trailGeo,
+        new THREE.LineBasicMaterial({ color: opt.color, transparent: true, opacity: 0.85 })
+      );
+      trail.name = `trail-${opt.name}`;
+      hf.scene.add(trail);
+
+      return {
+        ...opt,
+        orb,
+        trailGeo,
+        trailPositions,
+        maxPts,
+        x: opt.x0,
+        z: opt.z0,
+        vx: 0,
+        vz: 0,
+        age: 0,
+        pts: [],
+      };
+    });
+
+    function resetRunner(r) {
+      r.x = r.x0;
+      r.z = r.z0;
+      r.vx = 0;
+      r.vz = 0;
+      r.age = 0;
+      r.pts = [];
+    }
+
+    // Crisp live-updating telemetry card at z = 0
+    const liveCard = hf.addCard({
+      name: "card-telemetry",
+      badge: "Live Optimizer State",
+      title: "Gradient Descent Telemetry",
+      body: "Cyan = Adam · Gold = Momentum · Violet = SGD",
+      code: "Adam L(θ) =  0.000\nMom  L(θ) =  0.000",
+      position: [0.0, 0.92, 0.0],
+      width: 1.56,
+      accent: "#55ead4",
+    });
+
+    let lastCardUpdate = 0;
+    hf.onFrame((t, dt) => {
+      beacon.scale.setScalar(1 + 0.14 * Math.sin(t * 3.2));
+
+      for (const r of runners) {
+        r.age += dt;
+        if (r.age > 7.5) {
+          resetRunner(r);
+        }
+        const [gx, gz] = gradFn(r.x, r.z);
+        r.vx = r.beta * r.vx - r.lr * gx * dt * 2.2;
+        r.vz = r.beta * r.vz - r.lr * gz * dt * 2.2;
+        r.x = Math.max(-0.98, Math.min(0.98, r.x + r.vx * dt * 2.6));
+        r.z = Math.max(-0.98, Math.min(0.98, r.z + r.vz * dt * 2.6));
+        const y = lossFn(r.x, r.z) + 0.055;
+        r.orb.position.set(r.x, y, r.z);
+
+        r.pts.push([r.x, y, r.z]);
+        if (r.pts.length > r.maxPts) r.pts.shift();
+        for (let i = 0; i < r.maxPts; i++) {
+          const p = r.pts[Math.min(i, r.pts.length - 1)] || [r.x, y, r.z];
+          r.trailPositions[i * 3] = p[0];
+          r.trailPositions[i * 3 + 1] = p[1];
+          r.trailPositions[i * 3 + 2] = p[2];
+        }
+        r.trailGeo.attributes.position.needsUpdate = true;
+      }
+
+      if (t - lastCardUpdate > 0.25) {
+        lastCardUpdate = t;
+        const lAdam = lossFn(runners[0].x, runners[0].z).toFixed(3);
+        const lMom = lossFn(runners[1].x, runners[1].z).toFixed(3);
+        const lSgd = lossFn(runners[2].x, runners[2].z).toFixed(3);
+        liveCard.update({
+          code: `Adam L(θ) = ${lAdam}   Mom L(θ) = ${lMom}\nSGD  L(θ) = ${lSgd}`,
+        });
+      }
+    });
+  </script>
+</body>
+</html>

@@ -1,0 +1,239 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Multi-Head Self-Attention — Holofact</title>
+</head>
+<body>
+  <div id="holofact-root"></div>
+  <script type="module">
+    import { Holofact, THREE } from "/runtime/holofact-stereo.js";
+
+    const hf = Holofact.volumetric({
+      title: "Multi-Head Self-Attention",
+      background: "#000000",
+      fov: 40,
+      bloom: true,
+      bloomStrength: 0.32,
+      bloomRadius: 0.3,
+      bloomThreshold: 0.62,
+      headParallax: 0.35,
+      monoHeight: 430,
+      steps: [
+        {
+          title: "1. Token Embeddings",
+          subtitle: "Input sequence mapped into floating vector space",
+          focus: [0, 0.05, 0],
+          cam: [0, 0.45, 3.9],
+        },
+        {
+          title: "2. Query · Key · Value Projections",
+          subtitle: "Each token emits directional attention rays",
+          focus: [-0.25, 0.15, 0],
+          cam: [-1.15, 0.55, 3.65],
+        },
+        {
+          title: "3. Parallel Attention Heads (4×)",
+          subtitle: "Four distinct heads weight relationships across depth",
+          focus: [0.15, 0.2, 0],
+          cam: [1.25, 0.62, 3.55],
+        },
+        {
+          title: "4. Contextual Residual Output",
+          subtitle: "Weighted values merge into contextualized embeddings",
+          focus: [0, 0.35, 0],
+          cam: [0.1, 0.95, 3.7],
+        },
+      ],
+    });
+
+    const tokens = ["The", "glass", "floats", "in", "3D"];
+    const headColors = [0x55ead4, 0x4ec4e8, 0xf2b84b, 0xc97be8];
+    const tokenPositions = tokens.map((_, i) => new THREE.Vector3((i - 2) * 0.52, -0.58, 0.0));
+    const outPositions = tokens.map((_, i) => new THREE.Vector3((i - 2) * 0.52, 0.66, 0.0));
+
+    // Subtle spatial reference floor ring (recessed slightly, audit-ignored background frame)
+    const gridRing = new THREE.Mesh(
+      new THREE.RingGeometry(1.45, 1.48, 64),
+      new THREE.MeshBasicMaterial({
+        color: 0x164246,
+        side: THREE.DoubleSide,
+        transparent: true,
+        opacity: 0.45,
+      })
+    );
+    gridRing.rotation.x = -Math.PI / 2;
+    gridRing.position.set(0, -0.78, 0);
+    gridRing.userData.holofactAuditIgnore = true;
+    hf.scene.add(gridRing);
+
+    // Input token nodes
+    const tokenMeshes = [];
+    const tokenGeo = new THREE.IcosahedronGeometry(0.11, 2);
+    const haloGeo = new THREE.TorusGeometry(0.16, 0.008, 10, 32);
+
+    tokens.forEach((label, i) => {
+      const mat = new THREE.MeshStandardMaterial({
+        color: 0x55ead4,
+        emissive: 0x176b63,
+        emissiveIntensity: 0.9,
+        roughness: 0.25,
+        metalness: 0.35,
+      });
+      const mesh = new THREE.Mesh(tokenGeo, mat);
+      mesh.name = `token-${label}`;
+      mesh.position.copy(tokenPositions[i]);
+      hf.scene.add(mesh);
+
+      const halo = new THREE.Mesh(
+        haloGeo,
+        new THREE.MeshBasicMaterial({ color: 0x55ead4, transparent: true, opacity: 0.55 })
+      );
+      halo.rotation.x = Math.PI / 2;
+      mesh.add(halo);
+      tokenMeshes.push({ mesh, halo, baseY: tokenPositions[i].y });
+
+      // Crisp zero-parallax mini token label right beneath each node
+      hf.addCard({
+        name: `label-${label}`,
+        title: label,
+        width: 0.36,
+        accent: "#55ead4",
+        bg: "rgba(4, 10, 14, 0.85)",
+        position: [tokenPositions[i].x, -0.84, 0.0],
+        billboard: "y",
+      });
+    });
+
+    // Contextualized output nodes
+    const outMeshes = [];
+    const outGeo = new THREE.OctahedronGeometry(0.11, 1);
+    outPositions.forEach((pos, i) => {
+      const mesh = new THREE.Mesh(
+        outGeo,
+        new THREE.MeshStandardMaterial({
+          color: 0xf2b84b,
+          emissive: 0x6b4b12,
+          emissiveIntensity: 0.85,
+          roughness: 0.2,
+          metalness: 0.45,
+        })
+      );
+      mesh.name = `output-${i}`;
+      mesh.position.copy(pos);
+      hf.scene.add(mesh);
+      outMeshes.push(mesh);
+    });
+
+    // 4 Parallel Attention Head arcs & travelling signal pulses
+    const headConnections = [
+      [0, 1, 0.72], [1, 2, 0.94], [2, 4, 0.88], [3, 4, 0.65],
+      [1, 4, 0.82], [2, 1, 0.78], [0, 2, 0.60], [4, 2, 0.90],
+    ];
+    const pulses = [];
+    const pulseGeo = new THREE.SphereGeometry(0.028, 12, 12);
+
+    headColors.forEach((col, hIdx) => {
+      const zLane = (hIdx - 1.5) * 0.24; // [-0.36 .. +0.36] comfortably within stereo budget
+      const pairA = headConnections[hIdx * 2];
+      const pairB = headConnections[hIdx * 2 + 1];
+
+      for (const [srcIdx, dstIdx, weight] of [pairA, pairB]) {
+        const p0 = tokenPositions[srcIdx];
+        const p3 = outPositions[dstIdx];
+        const mid = new THREE.Vector3(
+          (p0.x + p3.x) * 0.5,
+          0.06 + hIdx * 0.08,
+          zLane
+        );
+        const curve = new THREE.QuadraticBezierCurve3(p0, mid, p3);
+        const pts = curve.getPoints(28);
+        const lineGeo = new THREE.BufferGeometry().setFromPoints(pts);
+        const lineMat = new THREE.LineBasicMaterial({
+          color: col,
+          transparent: true,
+          opacity: 0.35 + weight * 0.5,
+        });
+        const line = new THREE.Line(lineGeo, lineMat);
+        line.name = `head-${hIdx}-arc-${srcIdx}-${dstIdx}`;
+        hf.scene.add(line);
+
+        const orb = new THREE.Mesh(
+          pulseGeo,
+          new THREE.MeshBasicMaterial({ color: col })
+        );
+        orb.name = `pulse-${hIdx}-${srcIdx}-${dstIdx}`;
+        hf.scene.add(orb);
+        pulses.push({ orb, curve, speed: 0.32 + weight * 0.25, phase: (hIdx * 0.23 + srcIdx * 0.19) % 1 });
+      }
+    });
+
+    // Step-aware crisp floating HUD cards positioned at z = 0 (zero parallax!)
+    hf.addCard({
+      name: "card-overview",
+      badge: "Step 1 · Embeddings",
+      title: "Tokens Enter Spatial Space",
+      body: "Each word becomes a dense vector. Pure #000000 stays optically transparent on XREAL 1S.",
+      position: [0.0, 1.06, 0.0],
+      width: 1.48,
+      accent: "#55ead4",
+      step: 0,
+    });
+
+    hf.addCard({
+      name: "card-qkv",
+      badge: "Step 2 · Projections",
+      title: "Query · Key · Value",
+      body: "Scaled dot-product scores how strongly each token attends to every other token.",
+      code: "Attn(Q,K,V) = softmax(QKᵀ / √dₖ) V",
+      position: [-0.45, 1.08, 0.0],
+      width: 1.56,
+      accent: "#4ec4e8",
+      step: 1,
+    });
+
+    hf.addCard({
+      name: "card-heads",
+      badge: "Step 3 · 4 Depth Lanes",
+      title: "Parallel Attention Heads",
+      body: "Four heads separate along the Z-axis in true binocular depth: syntax, coreference, spatial relation, and salience.",
+      position: [0.35, 1.08, 0.0],
+      width: 1.62,
+      accent: "#c97be8",
+      step: 2,
+    });
+
+    hf.addCard({
+      name: "card-residual",
+      badge: "Step 4 · Contextual Output",
+      title: "Fused Representation",
+      body: "Heads concatenate and project into the gold residual stream ready for the feed-forward block.",
+      position: [0.0, 1.12, 0.0],
+      width: 1.52,
+      accent: "#f2b84b",
+      step: 3,
+    });
+
+    hf.onFrame((t, _dt, { stepIndex }) => {
+      tokenMeshes.forEach((item, i) => {
+        item.mesh.rotation.y = t * 0.7 + i * 0.5;
+        item.mesh.position.y = item.baseY + Math.sin(t * 1.8 + i * 0.9) * 0.025;
+        item.halo.rotation.z = -t * 1.1;
+      });
+
+      outMeshes.forEach((mesh, i) => {
+        mesh.rotation.y = -t * 0.85 + i * 0.6;
+        mesh.rotation.x = Math.sin(t * 1.2 + i) * 0.25;
+        const pulseScale = stepIndex === 3 ? 1.14 + Math.sin(t * 3 + i) * 0.06 : 1.0;
+        mesh.scale.setScalar(pulseScale);
+      });
+
+      for (const p of pulses) {
+        const u = (p.phase + t * p.speed) % 1;
+        p.curve.getPoint(u, p.orb.position);
+      }
+    });
+  </script>
+</body>
+</html>

@@ -1,0 +1,438 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Kerr Black Hole · Spacetime Curvature & Lensing — Holofact</title>
+</head>
+<body>
+  <div id="holofact-root"></div>
+  <script type="module">
+    import { Holofact, THREE } from "/runtime/holofact-stereo.js";
+
+    const hf = Holofact.volumetric({
+      title: "Kerr Black Hole · Spacetime & Relativistic Lensing",
+      background: "#000000",
+      fov: 40,
+      bloom: true,
+      bloomStrength: 0.42,
+      bloomRadius: 0.34,
+      bloomThreshold: 0.48,
+      headParallax: 0.35,
+      monoHeight: 450,
+      steps: [
+        {
+          title: "1. Flamm's Paraboloid Gravity Well",
+          subtitle: "Radial spatial curvature dips deeply into the event horizon",
+          focus: [0, -0.05, 0],
+          cam: [0.0, 1.05, 4.1],
+        },
+        {
+          title: "2. Photon Sphere (r = 1.5 rₛ)",
+          subtitle: "Unstable null geodesics bend light into an Einstein lensing halo",
+          focus: [0, 0.04, 0],
+          cam: [-0.85, 0.55, 3.85],
+        },
+        {
+          title: "3. Relativistic Doppler Beaming",
+          subtitle: "Approaching plasma on the left shifts brighter & bluer; receding shifts amber-red",
+          focus: [0, 0.0, 0],
+          cam: [0.0, 0.36, 3.9],
+        },
+        {
+          title: "4. Kerr Ergosphere & Polar Jets",
+          subtitle: "Frame dragging twists magnetic flux tubes into helical polar jets",
+          focus: [0, 0.08, 0],
+          cam: [1.15, 0.72, 3.85],
+        },
+        {
+          title: "5. Throat & ISCO Overview",
+          subtitle: "Innermost Stable Circular Orbit at r = 3 rₛ before plunging past the horizon",
+          focus: [0, -0.08, 0],
+          cam: [0.18, 2.35, 3.35],
+        },
+      ],
+    });
+
+    const RS = 0.23; // Event horizon Schwarzschild radius
+    const R_PHOTON = RS * 1.5; // 0.345
+    const R_ISCO = RS * 2.4;   // Compressed visually for crisp composition while labeled accurately
+    const R_DISK_MAX = 1.04;
+    const R_WELL_MAX = 1.18;
+
+    // -------------------------------------------------------------------------
+    // 1. Flamm's Paraboloid Spacetime Curvature Funnel: y(r) = -k * sqrt(r - rs)
+    //    shifted so outer rim sits at y = -0.22 and dips down to y = -0.92 at horizon
+    // -------------------------------------------------------------------------
+    function wellDepth(r) {
+      const clamped = Math.max(RS * 1.01, r);
+      const maxTerm = Math.sqrt(R_WELL_MAX - RS);
+      const curTerm = Math.sqrt(clamped - RS);
+      const u = curTerm / maxTerm; // 0 at horizon -> 1 at outer rim
+      return -0.24 - (1 - u) * (1 - u) * 0.68;
+    }
+
+    const wellGroup = new THREE.Group();
+    wellGroup.name = "spacetime-well";
+    hf.scene.add(wellGroup);
+
+    const ringRadii = [0.25, 0.34, 0.46, 0.60, 0.76, 0.94, 1.14];
+    const cEdge = new THREE.Color(0x286b7a);
+    const cMid = new THREE.Color(0x8e5ce6);
+    const cCore = new THREE.Color(0xea546c);
+    const tmpCol = new THREE.Color();
+
+    // Concentric curvature rings
+    ringRadii.forEach((r, idx) => {
+      const segs = 72;
+      const pts = [];
+      const y = wellDepth(r);
+      for (let i = 0; i <= segs; i++) {
+        const a = (i / segs) * Math.PI * 2;
+        pts.push(new THREE.Vector3(Math.cos(a) * r, y, Math.sin(a) * r));
+      }
+      const u = idx / (ringRadii.length - 1);
+      if (u < 0.5) tmpCol.copy(cCore).lerp(cMid, u * 2);
+      else tmpCol.copy(cMid).lerp(cEdge, (u - 0.5) * 2);
+
+      const line = new THREE.Line(
+        new THREE.BufferGeometry().setFromPoints(pts),
+        new THREE.LineBasicMaterial({
+          color: tmpCol.clone(),
+          transparent: true,
+          opacity: 0.35 + (1 - u) * 0.38,
+        })
+      );
+      line.name = `well-ring-${idx}`;
+      wellGroup.add(line);
+    });
+
+    // Radial twisted Kerr frame-dragging meridians (twist stronger near horizon!)
+    const spokeCount = 24;
+    for (let s = 0; s < spokeCount; s++) {
+      const baseAngle = (s / spokeCount) * Math.PI * 2;
+      const pts = [];
+      const steps = 22;
+      for (let j = 0; j <= steps; j++) {
+        const u = j / steps;
+        const r = RS * 1.05 + u * (R_WELL_MAX - RS * 1.05);
+        // Frame dragging swirl: omega_drag ~ 1 / r^2
+        const dragTwist = 0.085 / (r * r + 0.04);
+        const a = baseAngle + dragTwist;
+        pts.push(new THREE.Vector3(Math.cos(a) * r, wellDepth(r), Math.sin(a) * r));
+      }
+      const line = new THREE.Line(
+        new THREE.BufferGeometry().setFromPoints(pts),
+        new THREE.LineBasicMaterial({
+          color: 0x3b768c,
+          transparent: true,
+          opacity: 0.28,
+        })
+      );
+      line.name = `well-spoke-${s}`;
+      wellGroup.add(line);
+    }
+
+    // -------------------------------------------------------------------------
+    // 2. Event Horizon Shadow + Photon Sphere + Oblate Kerr Ergosphere
+    // -------------------------------------------------------------------------
+    const coreGroup = new THREE.Group();
+    coreGroup.name = "black-hole-core";
+    hf.scene.add(coreGroup);
+
+    // Pure black event horizon sphere
+    const horizon = new THREE.Mesh(
+      new THREE.SphereGeometry(RS, 40, 28),
+      new THREE.MeshBasicMaterial({ color: 0x000000 })
+    );
+    horizon.name = "event-horizon";
+    coreGroup.add(horizon);
+
+    // Luminous thin photon ring hugging the horizon shadow
+    const photonRing = new THREE.Mesh(
+      new THREE.TorusGeometry(R_PHOTON, 0.009, 12, 72),
+      new THREE.MeshBasicMaterial({ color: 0x8ff7e8 })
+    );
+    photonRing.name = "photon-ring-vertical";
+    coreGroup.add(photonRing);
+
+    const photonEq = new THREE.Mesh(
+      new THREE.TorusGeometry(R_PHOTON, 0.007, 10, 72),
+      new THREE.MeshBasicMaterial({ color: 0xffd073, transparent: true, opacity: 0.85 })
+    );
+    photonEq.rotation.x = Math.PI / 2;
+    photonEq.name = "photon-ring-eq";
+    coreGroup.add(photonEq);
+
+    // Oblate Kerr Ergosphere wireframe (touches horizon at poles, bulges at equator)
+    const ergoGeo = new THREE.SphereGeometry(RS * 1.48, 28, 18);
+    ergoGeo.scale(1.0, 0.72, 1.0);
+    const ergosphere = new THREE.Mesh(
+      ergoGeo,
+      new THREE.MeshBasicMaterial({
+        color: 0xc97be8,
+        wireframe: true,
+        transparent: true,
+        opacity: 0.22,
+      })
+    );
+    ergosphere.name = "kerr-ergosphere";
+    coreGroup.add(ergosphere);
+
+    // -------------------------------------------------------------------------
+    // 3. Relativistic Accretion Disk (1,800 Keplerian particles + Doppler Beaming)
+    // -------------------------------------------------------------------------
+    const PARTICLE_COUNT = 1800;
+    const diskPos = new Float32Array(PARTICLE_COUNT * 3);
+    const diskCol = new Float32Array(PARTICLE_COUNT * 3);
+    const diskMeta = [];
+
+    // Deterministic LCG PRNG so renders & audits stay repeatable
+    let seed = 1337;
+    const rand = () => {
+      seed = (seed * 1664525 + 1013904223) >>> 0;
+      return seed / 4294967296;
+    };
+
+    for (let i = 0; i < PARTICLE_COUNT; i++) {
+      // Higher density near ISCO
+      const u = Math.pow(rand(), 1.45);
+      const r = R_PHOTON * 1.15 + u * (R_DISK_MAX - R_PHOTON * 1.15);
+      const angle = rand() * Math.PI * 2;
+      const thickness = (0.015 + 0.045 * u) * (rand() - 0.5);
+      // Keplerian angular velocity: omega ~ r^(-3/2)
+      const omega = 0.52 / Math.pow(r, 1.45);
+      diskMeta.push({ r, angle, y: thickness, omega, u });
+      diskPos[i * 3] = Math.cos(angle) * r;
+      diskPos[i * 3 + 1] = thickness;
+      diskPos[i * 3 + 2] = Math.sin(angle) * r;
+    }
+
+    const diskGeo = new THREE.BufferGeometry();
+    diskGeo.setAttribute("position", new THREE.BufferAttribute(diskPos, 3));
+    diskGeo.setAttribute("color", new THREE.BufferAttribute(diskCol, 3));
+    const diskMat = new THREE.PointsMaterial({
+      size: 0.026,
+      vertexColors: true,
+      transparent: true,
+      opacity: 0.92,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    const accretionDisk = new THREE.Points(diskGeo, diskMat);
+    accretionDisk.name = "accretion-disk";
+    hf.scene.add(accretionDisk);
+
+    // ISCO reference glowing ring
+    const iscoRing = new THREE.Mesh(
+      new THREE.TorusGeometry(R_ISCO, 0.005, 8, 72),
+      new THREE.MeshBasicMaterial({ color: 0x55ead4, transparent: true, opacity: 0.5 })
+    );
+    iscoRing.rotation.x = Math.PI / 2;
+    iscoRing.name = "isco-ring";
+    hf.scene.add(iscoRing);
+
+    // -------------------------------------------------------------------------
+    // 4. Gravitationally Lensed Null Geodesics + Travelling Photon Pulses
+    // -------------------------------------------------------------------------
+    const geodesics = [];
+    const lensOrbGeo = new THREE.SphereGeometry(0.026, 10, 10);
+    const impactParams = [
+      { b: 0.44, tilt: 0.0, col: 0x55ead4 },
+      { b: 0.56, tilt: 0.42, col: 0x8ff7e8 },
+      { b: 0.56, tilt: -0.42, col: 0x8ff7e8 },
+      { b: 0.46, tilt: Math.PI * 0.5, col: 0xffd073 },  // Lensed over-top Einstein halo ray!
+      { b: 0.46, tilt: -Math.PI * 0.5, col: 0xffd073 }, // Lensed under-shadow halo ray!
+      { b: 0.72, tilt: 0.18, col: 0x4ec4e8 },
+    ];
+
+    impactParams.forEach((cfg, idx) => {
+      const pts = [];
+      const N = 40;
+      const deflect = (RS * 1.95) / Math.max(0.32, cfg.b); // Strong-field bending angle
+      const cosT = Math.cos(cfg.tilt);
+      const sinT = Math.sin(cfg.tilt);
+
+      for (let i = 0; i <= N; i++) {
+        const s = (i / N) * 2 - 1; // -1 (far behind) -> +1 (toward viewer)
+        const z = s * 1.15;
+        // Smooth hyperbolic gravitational deflection curving around photon sphere
+        const pinch = Math.exp(-z * z * 2.2);
+        const rBend = cfg.b - deflect * 0.22 * pinch + (s > 0 ? -deflect * 0.34 * s * s : 0);
+        const rx = rBend * cosT;
+        const ry = rBend * sinT;
+        pts.push(new THREE.Vector3(rx, ry, z));
+      }
+
+      const curve = new THREE.CatmullRomCurve3(pts);
+      const line = new THREE.Line(
+        new THREE.BufferGeometry().setFromPoints(curve.getPoints(48)),
+        new THREE.LineBasicMaterial({
+          color: cfg.col,
+          transparent: true,
+          opacity: 0.42,
+        })
+      );
+      line.name = `geodesic-${idx}`;
+      hf.scene.add(line);
+
+      const orb = new THREE.Mesh(lensOrbGeo, new THREE.MeshBasicMaterial({ color: cfg.col }));
+      orb.name = `photon-pulse-${idx}`;
+      hf.scene.add(orb);
+      geodesics.push({ curve, orb, phase: (idx * 0.19) % 1, speed: 0.36 + (idx % 3) * 0.08 });
+    });
+
+    // -------------------------------------------------------------------------
+    // 5. Relativistic Collimated Polar Magnetic Jets (+Y and -Y)
+    // -------------------------------------------------------------------------
+    const jetHelices = [];
+    for (const sign of [+1, -1]) {
+      for (let h = 0; h < 2; h++) {
+        const segs = 36;
+        const arr = new Float32Array(segs * 3);
+        const geo = new THREE.BufferGeometry();
+        geo.setAttribute("position", new THREE.BufferAttribute(arr, 3));
+        const line = new THREE.Line(
+          geo,
+          new THREE.LineBasicMaterial({
+            color: h === 0 ? 0x55ead4 : 0xc97be8,
+            transparent: true,
+            opacity: 0.48,
+          })
+        );
+        line.name = `polar-jet-${sign > 0 ? "N" : "S"}-${h}`;
+        hf.scene.add(line);
+        jetHelices.push({ sign, h, segs, arr, geo });
+      }
+    }
+
+    // -------------------------------------------------------------------------
+    // Crisp Post-Bloom Telemetry Card at z = 0
+    // -------------------------------------------------------------------------
+    const infoCard = hf.addCard({
+      name: "card-kerr-telemetry",
+      badge: "Step 1 · General Relativity",
+      title: "Kerr Spacetime Geometry",
+      body: "Spacetime curvature, photon sphere, and Doppler-beamed plasma in true binocular depth.",
+      code: "r_photon = 1.5 rₛ   r_ISCO = 3.0 rₛ\na/M = 0.92 (Kerr spin)   v_ISCO = 0.58 c",
+      position: [0.0, 1.06, 0.0],
+      width: 1.76,
+      accent: "#55ead4",
+    });
+
+    const stepCards = [
+      {
+        badge: "Step 1 · Flamm's Paraboloid",
+        title: "Warped Spatial Metric",
+        body: "Mass curves spatial geometry into a throat dipping beneath the accretion plane.",
+        code: "ds² = dr² / (1 - rₛ/r) + r² dΩ²\nISCO: 3.0 rₛ   Photon Sphere: 1.5 rₛ",
+        accent: "#55ead4",
+      },
+      {
+        badge: "Step 2 · Null Geodesics",
+        title: "Photon Sphere & Lensing Halo",
+        body: "Rays skimming r = 1.5 rₛ curve over and beneath the shadow, forming an Einstein ring.",
+        code: "b_crit = (3√3 / 2) rₛ ≈ 2.598 rₛ\nDeflection Δφ → ∞ as b → b_crit",
+        accent: "#ffd073",
+      },
+      {
+        badge: "Step 3 · Special Relativity",
+        title: "Relativistic Doppler Beaming",
+        body: "Left-side plasma approaching at ~0.55c boosts brighter & bluer; receding right side dims red.",
+        code: "I_obs = I_emit · δ⁴   δ = 1 / [γ(1 - β cos θ)]\nLeft blueshift: +42%   Right redshift: -36%",
+        accent: "#4ec4e8",
+      },
+      {
+        badge: "Step 4 · Kerr Metric (a/M = 0.92)",
+        title: "Ergosphere & Frame Dragging",
+        body: "Inside the oblate violet ergosphere, spacetime drags faster than c and twists polar jets.",
+        code: "r_ergo(θ) = M + √(M² - a² cos²θ)\nBlandford–Znajek helical polar jets",
+        accent: "#c97be8",
+      },
+      {
+        badge: "Step 5 · Orbital Stability",
+        title: "ISCO Plunge Boundary",
+        body: "Inside the cyan ISCO ring, circular orbits destabilize and spiral directly into the horizon.",
+        code: "ω(r) = √(GM / r³)   v_ISCO ≈ 0.58 c\nGravitational redshift z(r_ISCO) ≈ 0.22",
+        accent: "#ea546c",
+      },
+    ];
+
+    const cBlueBoost = new THREE.Color(0x9ef9ff);
+    const cGoldHot = new THREE.Color(0xffcf6e);
+    const cRedDim = new THREE.Color(0xb83848);
+    const pCol = new THREE.Color();
+    let lastStep = -1;
+
+    hf.onFrame((t, dt, { stepIndex }) => {
+      // Billboard vertical photon lensing ring toward camera (gravitational lensing always frames the shadow!)
+      photonRing.quaternion.copy(hf.camera.quaternion);
+      ergosphere.rotation.y = t * 0.45;
+      wellGroup.rotation.y = t * 0.06;
+
+      // Update Keplerian accretion disk particles with live relativistic Doppler beaming
+      const camRightX = Math.cos(hf.orbit.theta);
+      const camRightZ = -Math.sin(hf.orbit.theta);
+
+      for (let i = 0; i < PARTICLE_COUNT; i++) {
+        const m = diskMeta[i];
+        // Counter-clockwise when viewed from +Y: left side approaches viewer (+Z), right side recedes (-Z)
+        m.angle -= m.omega * dt;
+        const x = Math.cos(m.angle) * m.r;
+        const z = Math.sin(m.angle) * m.r;
+        diskPos[i * 3] = x;
+        diskPos[i * 3 + 1] = m.y + Math.sin(m.angle * 2 + t) * 0.008;
+        diskPos[i * 3 + 2] = z;
+
+        // Unit tangential velocity for da/dt < 0: (+sin(a), 0, -cos(a))
+        // Dot with vector toward viewer (+sin(theta), +cos(theta)) gives +1 approaching (left), -1 receding (right)
+        const vx = Math.sin(m.angle);
+        const vz = -Math.cos(m.angle);
+        const toCamX = Math.sin(hf.orbit.theta);
+        const toCamZ = Math.cos(hf.orbit.theta);
+        const approach = vx * toCamX + vz * toCamZ;
+
+        const heat = 1 - m.u; // 1 near ISCO, 0 outer edge
+        const doppler = Math.max(0, Math.min(1, 0.5 + approach * 0.5));
+        if (doppler > 0.5) {
+          pCol.copy(cGoldHot).lerp(cBlueBoost, (doppler - 0.5) * 1.7 * (0.45 + 0.55 * heat));
+        } else {
+          pCol.copy(cRedDim).lerp(cGoldHot, doppler * 2.0);
+        }
+        const brightness = (0.45 + 0.72 * heat) * (0.62 + 0.65 * doppler);
+        diskCol[i * 3] = Math.min(1, pCol.r * brightness);
+        diskCol[i * 3 + 1] = Math.min(1, pCol.g * brightness);
+        diskCol[i * 3 + 2] = Math.min(1, pCol.b * brightness);
+      }
+      diskGeo.attributes.position.needsUpdate = true;
+      diskGeo.attributes.color.needsUpdate = true;
+
+      // Advance lensed geodesic photons
+      for (const g of geodesics) {
+        const u = (g.phase + t * g.speed) % 1;
+        g.curve.getPoint(u, g.orb.position);
+      }
+
+      // Animate twisting helical magnetic polar jets
+      for (const j of jetHelices) {
+        for (let i = 0; i < j.segs; i++) {
+          const u = i / (j.segs - 1);
+          const y = j.sign * (RS * 0.95 + u * 0.74);
+          const rad = 0.035 + u * 0.09;
+          const ang = u * Math.PI * 5.0 - t * 3.2 + j.h * Math.PI;
+          j.arr[i * 3] = Math.cos(ang) * rad;
+          j.arr[i * 3 + 1] = y;
+          j.arr[i * 3 + 2] = Math.sin(ang) * rad;
+        }
+        j.geo.attributes.position.needsUpdate = true;
+      }
+
+      if (stepIndex !== lastStep) {
+        lastStep = stepIndex;
+        const sc = stepCards[stepIndex] || stepCards[0];
+        infoCard.update(sc);
+      }
+    });
+  </script>
+</body>
+</html>

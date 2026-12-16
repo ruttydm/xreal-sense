@@ -16,9 +16,11 @@
 use crate::fusion::{EulerDeg, FusedPose};
 use crate::worn::{WornSnapshot, WornSource, WornState};
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, RwLock};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{UnixListener, UnixStream};
@@ -190,21 +192,79 @@ pub struct IpcHub {
     pub tx: broadcast::Sender<BroadcastItem>,
     pub ctrl_tx: mpsc::UnboundedSender<DaemonControl>,
     pub default_publish_hz: f64,
+    default_hz_x100: AtomicU32,
+    effective_hz_x100: AtomicU32,
+    next_client_id: AtomicU64,
+    subscriber_rates: Mutex<HashMap<u64, f64>>,
 }
 
 impl IpcHub {
     pub fn new(
         default_publish_hz: f64,
     ) -> (Arc<Self>, mpsc::UnboundedReceiver<DaemonControl>) {
+        let clamped = default_publish_hz.clamp(1.0, 120.0);
+        let init_x100 = (clamped * 100.0).round() as u32;
         let (tx, _) = broadcast::channel(256);
         let (ctrl_tx, ctrl_rx) = mpsc::unbounded_channel();
         let hub = Arc::new(Self {
             state: RwLock::new(StateMessage::disconnected()),
             tx,
             ctrl_tx,
-            default_publish_hz,
+            default_publish_hz: clamped,
+            default_hz_x100: AtomicU32::new(init_x100),
+            effective_hz_x100: AtomicU32::new(init_x100),
+            next_client_id: AtomicU64::new(1),
+            subscriber_rates: Mutex::new(HashMap::new()),
         });
         (hub, ctrl_rx)
+    }
+
+    pub fn set_default_publish_hz(&self, hz: f64) {
+        let clamped = hz.clamp(1.0, 120.0);
+        self.default_hz_x100
+            .store((clamped * 100.0).round() as u32, Ordering::Relaxed);
+        self.recompute_effective_hz();
+    }
+
+    /// Lock-free effective broadcast cadence (Hz) honoring the fastest active subscriber up to 120 Hz.
+    pub fn effective_broadcast_hz(&self) -> f64 {
+        (self.effective_hz_x100.load(Ordering::Relaxed) as f64 / 100.0).clamp(1.0, 120.0)
+    }
+
+    fn register_subscriber(&self, initial_hz: Option<f64>) -> u64 {
+        let id = self.next_client_id.fetch_add(1, Ordering::Relaxed);
+        if let Some(hz) = initial_hz {
+            let mut map = self.subscriber_rates.lock().unwrap();
+            map.insert(id, hz.clamp(0.2, 120.0));
+        }
+        self.recompute_effective_hz();
+        id
+    }
+
+    fn update_subscriber_rate(&self, id: u64, hz: Option<f64>) {
+        {
+            let mut map = self.subscriber_rates.lock().unwrap();
+            match hz {
+                Some(r) if r > 0.0 => {
+                    map.insert(id, r.clamp(0.2, 120.0));
+                }
+                _ => {
+                    map.remove(&id);
+                }
+            }
+        }
+        self.recompute_effective_hz();
+    }
+
+    fn recompute_effective_hz(&self) {
+        let base = self.default_hz_x100.load(Ordering::Relaxed) as f64 / 100.0;
+        let max_sub = {
+            let map = self.subscriber_rates.lock().unwrap();
+            map.values().copied().fold(0.0f64, f64::max)
+        };
+        let eff = base.max(max_sub).clamp(1.0, 120.0);
+        self.effective_hz_x100
+            .store((eff * 100.0).round() as u32, Ordering::Relaxed);
     }
 
     pub fn set_state(&self, next: StateMessage, broadcast_if_listeners: bool) {
@@ -296,10 +356,33 @@ pub async fn serve_socket(
     }
 }
 
+struct SubscriberRateGuard {
+    hub: Arc<IpcHub>,
+    id: u64,
+}
+
+impl SubscriberRateGuard {
+    fn new(hub: Arc<IpcHub>, initial_hz: f64) -> Self {
+        let id = hub.register_subscriber(Some(initial_hz));
+        Self { hub, id }
+    }
+
+    fn set_rate(&self, hz: Option<f64>) {
+        self.hub.update_subscriber_rate(self.id, hz);
+    }
+}
+
+impl Drop for SubscriberRateGuard {
+    fn drop(&mut self) {
+        self.hub.update_subscriber_rate(self.id, None);
+    }
+}
+
 async fn handle_client(stream: UnixStream, hub: Arc<IpcHub>) {
     let (read_half, mut write_half) = stream.into_split();
     let mut reader = BufReader::new(read_half);
     let mut rx = hub.tx.subscribe();
+    let rate_guard = SubscriberRateGuard::new(hub.clone(), hub.default_publish_hz);
 
     // Send initial state snapshot immediately on connect.
     let initial = hub.current_state_json();
@@ -332,10 +415,15 @@ async fn handle_client(stream: UnixStream, hub: Arc<IpcHub>) {
                                     if let Some(hz) = rate_hz {
                                         if hz <= 0.0 {
                                             events_only = true;
+                                            rate_guard.set_rate(None);
                                         } else {
+                                            let clamped = hz.clamp(0.2, 120.0);
                                             events_only = false;
-                                            min_interval = rate_to_interval(hz.clamp(0.2, 120.0));
+                                            min_interval = rate_to_interval(clamped);
+                                            rate_guard.set_rate(Some(clamped));
                                         }
+                                    } else if events_only {
+                                        rate_guard.set_rate(None);
                                     }
                                     let ack = AckMessage {
                                         v: PROTOCOL_VERSION,
@@ -510,6 +598,66 @@ mod tests {
         assert_eq!(evt["type"], "event");
         assert_eq!(evt["event"], "worn_changed");
         assert_eq!(evt["worn"], "worn");
+
+        let _ = shut_tx.send(true);
+        let _ = server_task.await;
+    }
+
+    #[tokio::test]
+    async fn effective_broadcast_hz_scales_with_active_subscribers() {
+        let sock_path = std::env::temp_dir().join(format!(
+            "xreal-sense-hz-test-{}.sock",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&sock_path);
+
+        let listener = bind_socket(&sock_path).await.unwrap();
+        let _guard = SocketGuard(sock_path.clone());
+        let (hub, _ctrl_rx) = IpcHub::new(30.0);
+        let (shut_tx, shut_rx) = tokio::sync::watch::channel(false);
+
+        assert!((hub.effective_broadcast_hz() - 30.0).abs() < 1e-3);
+
+        let server_task = tokio::spawn(serve_socket(listener, hub.clone(), shut_rx));
+
+        let stream = UnixStream::connect(&sock_path).await.unwrap();
+        let (r, mut w) = stream.into_split();
+        let mut reader = BufReader::new(r);
+        let mut line = String::new();
+        reader.read_line(&mut line).await.unwrap(); // initial snapshot
+
+        w.write_all(b"{\"cmd\":\"subscribe\",\"rate_hz\":60,\"events_only\":false}\n")
+            .await
+            .unwrap();
+        line.clear();
+        reader.read_line(&mut line).await.unwrap(); // ack
+        assert!((hub.effective_broadcast_hz() - 60.0).abs() < 1e-3);
+
+        // Switching to events_only drops effective cadence back to default 30 Hz
+        w.write_all(b"{\"cmd\":\"subscribe\",\"events_only\":true}\n")
+            .await
+            .unwrap();
+        line.clear();
+        reader.read_line(&mut line).await.unwrap();
+        assert!((hub.effective_broadcast_hz() - 30.0).abs() < 1e-3);
+
+        // Bump again and verify disconnect cleans up via SubscriberRateGuard
+        w.write_all(b"{\"cmd\":\"subscribe\",\"rate_hz\":90}\n")
+            .await
+            .unwrap();
+        line.clear();
+        reader.read_line(&mut line).await.unwrap();
+        assert!((hub.effective_broadcast_hz() - 90.0).abs() < 1e-3);
+
+        drop(w);
+        drop(reader);
+        for _ in 0..20 {
+            if (hub.effective_broadcast_hz() - 30.0).abs() < 1e-3 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        }
+        assert!((hub.effective_broadcast_hz() - 30.0).abs() < 1e-3);
 
         let _ = shut_tx.send(true);
         let _ = server_task.await;

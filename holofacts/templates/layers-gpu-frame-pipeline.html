@@ -1,0 +1,579 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Inside a 16.67 ms Full-SBS Frame — 2.5D Systems Diorama</title>
+  <style>
+    .pipe-stage {
+      position: relative;
+      width: 1920px;
+      height: 1080px;
+      background: #000000;
+      color: #d8e6e2;
+      font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+      overflow: hidden;
+    }
+    .abs-layer {
+      position: absolute;
+      inset: 0;
+      pointer-events: none;
+    }
+
+    /* Top header + profile switcher (z = 0 focal plane) */
+    .top-bar {
+      position: absolute;
+      left: 168px;
+      right: 168px;
+      top: 42px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      border-bottom: 1px solid rgba(85, 234, 212, 0.25);
+      padding-bottom: 14px;
+      pointer-events: auto;
+    }
+    .title-group h1 {
+      margin: 0;
+      font-size: 32px;
+      font-weight: 700;
+      color: #e6f2ef;
+      letter-spacing: -0.015em;
+    }
+    .title-group h1 span {
+      color: #55ead4;
+    }
+    .title-sub {
+      margin-top: 4px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 15px;
+      color: #7c9b96;
+    }
+    .profile-bar {
+      display: flex;
+      gap: 10px;
+    }
+    .profile-btn {
+      background: rgba(6, 16, 21, 0.9);
+      border: 1.5px solid rgba(111, 141, 136, 0.42);
+      color: #bfd3ce;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 13px;
+      font-weight: 600;
+      padding: 8px 13px;
+      white-space: nowrap;
+      border-radius: 10px;
+      cursor: pointer;
+      transition: border-color 0.18s ease, background 0.18s ease, color 0.18s ease;
+    }
+    .profile-btn.hf-hover,
+    .profile-btn:hover {
+      border-color: rgba(85, 234, 212, 0.7);
+      color: #e6f2ef;
+    }
+    .profile-btn.is-active {
+      border-color: #55ead4;
+      background: rgba(85, 234, 212, 0.14);
+      color: #55ead4;
+    }
+
+    /* 5-Stage Main Frame Pipeline Row (z = 0 focal plane) */
+    .pipeline-row {
+      position: absolute;
+      left: 168px;
+      right: 168px;
+      top: 164px;
+      display: grid;
+      grid-template-columns: repeat(5, 1fr);
+      gap: 22px;
+      pointer-events: auto;
+    }
+    .stage-card {
+      background: rgba(4, 11, 15, 0.94);
+      border: 1.5px solid rgba(85, 234, 212, 0.34);
+      border-radius: 15px;
+      padding: 18px 18px 16px;
+      cursor: pointer;
+      transition: border-color 0.18s ease, background 0.18s ease, box-shadow 0.18s ease;
+    }
+    .stage-card.hf-hover,
+    .stage-card:hover,
+    .stage-card.is-selected {
+      background: rgba(8, 21, 27, 0.97);
+      border-color: #55ead4;
+      box-shadow: 0 0 24px rgba(85, 234, 212, 0.2);
+    }
+    .stage-card.c-blue.is-selected, .stage-card.c-blue.hf-hover { border-color: #4ec4e8; box-shadow: 0 0 24px rgba(78, 196, 232, 0.2); }
+    .stage-card.c-gold.is-selected, .stage-card.c-gold.hf-hover { border-color: #f2b84b; box-shadow: 0 0 24px rgba(242, 184, 75, 0.2); }
+    .stage-card.c-mag.is-selected,  .stage-card.c-mag.hf-hover  { border-color: #c97be8; box-shadow: 0 0 24px rgba(201, 123, 232, 0.2); }
+    .stage-card.c-red.is-selected,  .stage-card.c-red.hf-hover  { border-color: #ea546c; box-shadow: 0 0 24px rgba(234, 84, 108, 0.2); }
+
+    .st-kicker {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 12px;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: #55ead4;
+      margin-bottom: 8px;
+    }
+    .c-blue .st-kicker { color: #4ec4e8; }
+    .c-gold .st-kicker { color: #f2b84b; }
+    .c-mag  .st-kicker { color: #c97be8; }
+    .c-red  .st-kicker { color: #ea546c; }
+    .st-ms {
+      padding: 2px 7px;
+      border-radius: 6px;
+      background: rgba(0, 0, 0, 0.58);
+      border: 1px solid rgba(111, 141, 136, 0.35);
+      font-size: 12px;
+      color: #e6f2ef;
+    }
+    .st-title {
+      margin: 0 0 8px;
+      font-size: 21px;
+      font-weight: 700;
+      color: #e6f2ef;
+    }
+    .st-desc {
+      margin: 0 0 12px;
+      font-size: 15px;
+      line-height: 1.42;
+      color: #b7ccc7;
+    }
+    .st-spec {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 13px;
+      line-height: 1.48;
+      color: #8cc4bc;
+      background: rgba(0, 0, 0, 0.62);
+      border: 1px solid rgba(111, 141, 136, 0.26);
+      border-radius: 9px;
+      padding: 8px 10px;
+    }
+
+    /* Flamegraph 16.67ms Vsync Budget Timeline (z = 0 focal plane) */
+    .timeline-box {
+      position: absolute;
+      left: 168px;
+      right: 168px;
+      top: 472px;
+      background: rgba(4, 11, 15, 0.92);
+      border: 1.5px solid rgba(78, 196, 232, 0.36);
+      border-radius: 15px;
+      padding: 16px 22px 18px;
+    }
+    .tl-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 10px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 14px;
+    }
+    .tl-head strong { color: #e6f2ef; }
+    .tl-head .headroom { color: #4fd9a8; font-weight: 700; }
+    .tl-track {
+      position: relative;
+      height: 36px;
+      border-radius: 9px;
+      background: rgba(0, 0, 0, 0.72);
+      border: 1px solid rgba(111, 141, 136, 0.32);
+      display: flex;
+      overflow: hidden;
+    }
+    .tl-seg {
+      height: 100%;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 12px;
+      font-weight: 700;
+      color: #031012;
+      white-space: nowrap;
+      overflow: hidden;
+      transition: width 0.25s ease;
+    }
+    .tl-seg.s0 { background: #55ead4; }
+    .tl-seg.s1 { background: #4ec4e8; }
+    .tl-seg.s2 { background: #f2b84b; }
+    .tl-seg.s3 { background: #c97be8; }
+    .tl-seg.s4 { background: #ea546c; }
+    .tl-seg.idle {
+      background: transparent;
+      color: #6f8d88;
+      font-weight: 500;
+      border-left: 1px dashed rgba(111, 141, 136, 0.4);
+    }
+    .tl-ticks {
+      display: flex;
+      justify-content: space-between;
+      margin-top: 6px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 12px;
+      color: #6f8d88;
+    }
+
+    /* Interactive Deep-Dive Inspector Console (z = 0 focal plane) */
+    .inspector-panel {
+      position: absolute;
+      left: 168px;
+      right: 168px;
+      top: 604px;
+      display: grid;
+      grid-template-columns: 1.55fr 1fr;
+      gap: 24px;
+      background: rgba(4, 11, 15, 0.94);
+      border: 1.5px solid rgba(85, 234, 212, 0.38);
+      border-radius: 16px;
+      padding: 20px 26px;
+    }
+    .insp-kicker {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 13px;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      color: #55ead4;
+      margin-bottom: 6px;
+    }
+    .insp-title {
+      font-size: 23px;
+      font-weight: 700;
+      color: #e6f2ef;
+      margin: 0 0 8px;
+    }
+    .insp-body {
+      font-size: 16px;
+      line-height: 1.48;
+      color: #bfd3ce;
+      margin: 0;
+    }
+    .insp-code {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 14px;
+      line-height: 1.55;
+      color: #55ead4;
+      background: rgba(0, 0, 0, 0.68);
+      border: 1px solid rgba(85, 234, 212, 0.28);
+      border-radius: 11px;
+      padding: 12px 16px;
+      white-space: pre-wrap;
+      align-self: center;
+    }
+
+    /* Lower IMU Feedback Strip (recessed plane depth +0.45) */
+    .imu-loop-bar {
+      position: absolute;
+      left: 260px;
+      right: 260px;
+      top: 794px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding: 12px 24px;
+      border-radius: 12px;
+      background: rgba(5, 13, 18, 0.88);
+      border: 1px dashed rgba(201, 123, 232, 0.45);
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 14px;
+      color: #cfa0e8;
+    }
+    .imu-loop-bar span { color: #95b5b0; }
+
+    /* Gentle Pop-Out Foreground KPI Pills (depth -0.35 -> +5.6px crossed, well inside 8% bezel) */
+    .kpi-ribbon {
+      position: absolute;
+      left: 270px;
+      right: 270px;
+      top: 874px;
+      display: flex;
+      justify-content: center;
+      gap: 20px;
+      pointer-events: none;
+    }
+    .kpi-pill {
+      padding: 11px 20px;
+      border-radius: 999px;
+      background: rgba(4, 14, 18, 0.95);
+      border: 1.5px solid #55ead4;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 15px;
+      font-weight: 600;
+      color: #e6f2ef;
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.75);
+    }
+    .kpi-pill strong { color: #55ead4; }
+    .kpi-pill.gold { border-color: #f2b84b; }
+    .kpi-pill.gold strong { color: #f2b84b; }
+    .kpi-pill.mag { border-color: #c97be8; }
+    .kpi-pill.mag strong { color: #c97be8; }
+  </style>
+</head>
+<body>
+  <script type="application/json" data-holofact-steps>
+    [
+      { "title": "1. End-to-End 16.67 ms Frame", "subtitle": "Full path from 1399 Hz IMU to 1920x1080/eye Micro-OLED scanout" },
+      { "title": "2. Off-Axis Frustum & Pose", "subtitle": "60 Hz spring-filtered head pose drives parallel L/R asymmetric matrices" },
+      { "title": "3. Apple M1 AGX TBDR + Bloom", "subtitle": "Per-eye 1920x1080 render targets isolate bloom; UI cards bypass bloom cleanly" },
+      { "title": "4. Hyprland DRM/KMS Scanout", "subtitle": "Scale=1.0 direct 3840x1080@60Hz framebuffer over 297 MHz DP Alt-Mode" },
+      { "title": "5. Birdbath Micro-OLED Fusion", "subtitle": "0-nit #000000 transparency + Panum <=1.15 deg binocular depth fusion" }
+    ]
+  </script>
+
+  <div
+    class="pipe-stage"
+    data-holofact="layers"
+    data-title="Inside a 16.67 ms Stereoscopic Frame"
+    data-base-disparity="16"
+    data-head-parallax="24"
+  >
+    <!-- Plane 1 (depth +1.7 -> -27.2px recessed): Deep timing grid & radial backdrop -->
+    <svg class="abs-layer" data-depth="1.7" data-name="bg-timing-grid" viewBox="0 0 1920 1080">
+      <defs>
+        <radialGradient id="pipeGlow" cx="50%" cy="42%" r="52%">
+          <stop offset="0%" stop-color="#4ec4e8" stop-opacity="0.12" />
+          <stop offset="55%" stop-color="#55ead4" stop-opacity="0.03" />
+          <stop offset="100%" stop-color="#000000" stop-opacity="0" />
+        </radialGradient>
+        <pattern id="pipeGrid" width="64" height="64" patternUnits="userSpaceOnUse">
+          <path d="M 64 0 L 0 0 0 64" fill="none" stroke="#13343a" stroke-width="1" opacity="0.48" />
+        </pattern>
+      </defs>
+      <rect width="1920" height="1080" fill="url(#pipeGlow)" />
+      <rect x="130" y="110" width="1660" height="840" fill="url(#pipeGrid)" opacity="0.58" />
+    </svg>
+
+    <!-- Plane 2 (depth +0.9 -> -14.4px recessed): Multi-lane SVG dataflow & IMU return bus -->
+    <svg class="abs-layer" data-depth="0.9" data-name="signal-buses" viewBox="0 0 1920 1080">
+      <defs>
+        <linearGradient id="busForward" x1="0%" y1="0%" x2="100%" y2="0%">
+          <stop offset="0%" stop-color="#55ead4" />
+          <stop offset="35%" stop-color="#4ec4e8" />
+          <stop offset="70%" stop-color="#f2b84b" />
+          <stop offset="100%" stop-color="#ea546c" />
+        </linearGradient>
+        <linearGradient id="busImu" x1="100%" y1="0%" x2="0%" y2="0%">
+          <stop offset="0%" stop-color="#ea546c" />
+          <stop offset="50%" stop-color="#c97be8" />
+          <stop offset="100%" stop-color="#55ead4" />
+        </linearGradient>
+        <marker id="busArrow" markerWidth="9" markerHeight="9" refX="6.5" refY="3.5" orient="auto">
+          <polygon points="0 0, 7.5 3.5, 0 7" fill="#55ead4" />
+        </marker>
+        <marker id="imuArrow" markerWidth="9" markerHeight="9" refX="6.5" refY="3.5" orient="auto">
+          <polygon points="0 0, 7.5 3.5, 0 7" fill="#c97be8" />
+        </marker>
+      </defs>
+      <!-- Forward frame pipeline connectors between the 5 cards -->
+      <path d="M 465 305 L 490 305" stroke="url(#busForward)" stroke-width="3" marker-end="url(#busArrow)" />
+      <path d="M 785 305 L 810 305" stroke="url(#busForward)" stroke-width="3" marker-end="url(#busArrow)" />
+      <path d="M 1105 305 L 1130 305" stroke="url(#busForward)" stroke-width="3" marker-end="url(#busArrow)" />
+      <path d="M 1425 305 L 1450 305" stroke="url(#busForward)" stroke-width="3" marker-end="url(#busArrow)" />
+      <!-- Closed IMU return loop from XREAL 1S Optics back to Stage 1 Camera Rig -->
+      <path
+        d="M 1605 444 L 1605 820 L 1660 820 M 260 820 L 210 820 L 210 452"
+        fill="none"
+        stroke="url(#busImu)"
+        stroke-width="2.5"
+        stroke-dasharray="8 6"
+        marker-end="url(#imuArrow)"
+      />
+    </svg>
+
+    <!-- Plane 3 (depth 0.0 -> 0px focal plane): Header + Interactive Profile Switcher -->
+    <header class="top-bar" data-depth="0.0" data-name="header">
+      <div class="title-group">
+        <h1><span>16.67 ms</span> Full-SBS Stereoscopic Frame Pipeline</h1>
+        <div class="title-sub">ARM64 Asahi M1 AGX · Hyprland 0.57.2 · DP-1 3840×1080@60Hz (scale = 1.0) · Click any stage to inspect</div>
+      </div>
+      <div class="profile-bar">
+        <button class="profile-btn is-active" data-profile="bloom" data-interactive>Volumetric + Bloom (5.1 ms)</button>
+        <button class="profile-btn" data-profile="nobloom" data-interactive>Volumetric Direct (2.3 ms)</button>
+        <button class="profile-btn" data-profile="layers" data-interactive>2.5D Layers (1.5 ms)</button>
+      </div>
+    </header>
+
+    <!-- Plane 3 (depth 0.0): 5 Clickable Frame Pipeline Stage Cards -->
+    <section class="pipeline-row" data-depth="0.0" data-name="pipeline-cards">
+      <article class="stage-card is-selected" data-stage="0" data-step="0,1" data-node="s0" tabindex="0">
+        <div class="st-kicker"><span>01 · JS + Pose</span><span class="st-ms" id="ms-0">0.4 ms</span></div>
+        <h2 class="st-title">Off-Axis Rig</h2>
+        <p class="st-desc">Applies spring-filtered 60 Hz IMU pose &amp; shifts parallel L/R asymmetric frustums.</p>
+        <div class="st-spec">aspect = 16/9 (per eye)<br/>shift = (IPD/2)·(n/D)</div>
+      </article>
+
+      <article class="stage-card c-blue" data-stage="1" data-step="0,2" data-node="s1" tabindex="0">
+        <div class="st-kicker"><span>02 · WebGL2</span><span class="st-ms" id="ms-1">2.4 ms</span></div>
+        <h2 class="st-title">AGX TBDR Pass</h2>
+        <p class="st-desc">Apple M1 tile GPU renders Left &amp; Right 1920×1080 targets + isolated bloom + crisp UI.</p>
+        <div class="st-spec">2× 1920×1080 HalfFloat<br/>uiScene post-bloom blit</div>
+      </article>
+
+      <article class="stage-card c-gold" data-stage="2" data-step="0,3" data-node="s2" tabindex="0">
+        <div class="st-kicker"><span>03 · Wayland</span><span class="st-ms" id="ms-2">0.9 ms</span></div>
+        <h2 class="st-title">Hyprland KMS</h2>
+        <p class="st-desc">Zero-copy DMA-BUF Wayland surface pinned fullscreen on DP-1 at scale 1.0.</p>
+        <div class="st-spec">XRGB8888 · 16.6 MB buf<br/>Explicit DRM atomic sync</div>
+      </article>
+
+      <article class="stage-card c-mag" data-stage="3" data-step="0,3" data-node="s3" tabindex="0">
+        <div class="st-kicker"><span>04 · DP Link</span><span class="st-ms" id="ms-3">0.6 ms</span></div>
+        <h2 class="st-title">USB-C Alt-Mode</h2>
+        <p class="st-desc">apple-dcp streams uncompressed 3840×1080@60Hz over Type-C to X1 chip.</p>
+        <div class="st-spec">297.0 MHz pixel clock<br/>x=0..1919 L | 1920..3839 R</div>
+      </article>
+
+      <article class="stage-card c-red" data-stage="4" data-step="0,4" data-node="s4" tabindex="0">
+        <div class="st-kicker"><span>05 · Optics</span><span class="st-ms" id="ms-4">0.8 ms</span></div>
+        <h2 class="st-title">Birdbath OLED</h2>
+        <p class="st-desc">Dual Sony Micro-OLED panels split halves 1:1 with 0-nit black transparency.</p>
+        <div class="st-spec">52° FOV · 41.74 px/deg<br/>Panum comfort ≤ ±48 px</div>
+      </article>
+    </section>
+
+    <!-- Plane 3 (depth 0.0): Dynamic 16.67 ms Vsync Flamegraph Budget -->
+    <div class="timeline-box" data-depth="0.0" data-name="vsync-timeline">
+      <div class="tl-head">
+        <strong>60 Hz Vsync Frame Budget (16.67 ms)</strong>
+        <span class="headroom" id="tlSummary">Active Work: 5.1 ms (31%) · Thermal Headroom: 11.6 ms</span>
+      </div>
+      <div class="tl-track">
+        <div class="tl-seg s0" id="seg-0" style="width: 3%;">JS</div>
+        <div class="tl-seg s1" id="seg-1" style="width: 15%;">AGX + Bloom</div>
+        <div class="tl-seg s2" id="seg-2" style="width: 6%;">KMS</div>
+        <div class="tl-seg s3" id="seg-3" style="width: 4%;">DP</div>
+        <div class="tl-seg s4" id="seg-4" style="width: 5%;">X1</div>
+        <div class="tl-seg idle" id="seg-idle" style="width: 67%;">Idle Vsync Headroom (11.6 ms)</div>
+      </div>
+      <div class="tl-ticks">
+        <span>0.0 ms</span><span>4.2 ms</span><span>8.3 ms</span><span>12.5 ms</span><span>16.67 ms (VBlank)</span>
+      </div>
+    </div>
+
+    <!-- Plane 3 (depth 0.0): Interactive Stage Deep-Dive Console -->
+    <div class="inspector-panel" data-depth="0.0" data-name="stage-inspector">
+      <div>
+        <div class="insp-kicker" id="inspKicker">STAGE 01 · OFF-AXIS ASYMMETRIC STEREO RIG</div>
+        <h3 class="insp-title" id="inspTitle">Parallel Eye Frustums + 60 Hz Spring Parallax</h3>
+        <p class="insp-body" id="inspBody">Both cameras share identical orientation quaternions (zero toe-in, zero vertical disparity). Eye offsets ±IPD/2 are compensated by shifting near-plane left/right bounds by ±(IPD/2)·(n/D) so z = -D locks to exact 0.0 px horizontal disparity.</p>
+      </div>
+      <div class="insp-code" id="inspCode">left_L  = -w_n + (ipd/2)·(n/D)
+right_L = +w_n + (ipd/2)·(n/D)
+d_px(z) = 1920 · (ipd/W_D) · (D - z)/z</div>
+    </div>
+
+    <!-- Plane 3b (depth +0.45 -> -7.2px slightly recessed): Closed IMU Feedback Loop Strip -->
+    <div class="imu-loop-bar" data-depth="0.45" data-name="imu-loop" data-allow-popout-text>
+      <strong>↺ CLOSED 3DoF FEEDBACK LOOP</strong>
+      <span>XREAL 1S :52998 (1399 Hz)</span>
+      <span>→</span>
+      <span>xreal-sense Madgwick + ZUPT</span>
+      <span>→</span>
+      <span>Unix NDJSON (60 Hz)</span>
+      <span>→</span>
+      <span>RFC 6455 WS → Spring Filter</span>
+    </div>
+
+    <!-- Plane 4 (depth -0.35 -> +5.6px gentle pop-out, safely centered inside 8% bezel margin) -->
+    <div class="kpi-ribbon" data-depth="-0.35" data-name="kpi-ribbon" data-allow-popout-text>
+      <div class="kpi-pill"><strong>297 MHz</strong> Uncompressed Full-SBS</div>
+      <div class="kpi-pill gold"><strong>0.00 px</strong> Vertical Disparity</div>
+      <div class="kpi-pill mag"><strong>60 Hz</strong> Live Head-Pose WS</div>
+      <div class="kpi-pill"><strong>0 nit</strong> #000000 AR Glass</div>
+    </div>
+  </div>
+
+  <script>
+    const stageData = [
+      {
+        kicker: "STAGE 01 · OFF-AXIS ASYMMETRIC STEREO RIG",
+        title: "Parallel Eye Frustums + 60 Hz Spring Parallax",
+        body: "Both cameras share identical orientation quaternions (zero toe-in, zero vertical disparity). Eye offsets ±IPD/2 are compensated by shifting near-plane left/right bounds by ±(IPD/2)·(n/D) so z = -D locks to exact 0.0 px horizontal disparity.",
+        code: "left_L  = -w_n + (ipd/2)·(n/D)\nright_L = +w_n + (ipd/2)·(n/D)\nd_px(z) = 1920 · (ipd/W_D) · (D - z)/z",
+      },
+      {
+        kicker: "STAGE 02 · APPLE M1 AGX TILE-BASED DEFERRED GPU",
+        title: "Seam-Safe Per-Eye Bloom + Bloom-Free UI Cards",
+        body: "Each eye renders into an isolated 1920×1080 HalfFloat EffectComposer so UnrealBloomPass blur kernels never bleed across the x = 1920 eye seam. Holofact.card() meshes live in uiScene and render post-bloom with toneMapped = false.",
+        code: "pass1: scene -> 1920x1080 RT -> Bloom\npass2: blit RT -> viewport(0|1920, 0)\npass3: clearDepth() -> uiScene (0 bloom)",
+      },
+      {
+        kicker: "STAGE 03 · WAYLAND & HYPRLAND 0.57.2 COMPOSITOR",
+        title: "In-Memory Scale = 1.0 & Zero-Flash Lua Pinning",
+        body: "holofact-view registers a temporary hl.window_rule pinning Chrome's Wayland app_id straight to DP-1 fullscreen at in-memory scale = 1.0 (leaving ~/.local/state/xreal/scale untouched at 1.25 for instant 2D recovery).",
+        code: "hl.monitor({ output='DP-1', scale=1 })\nhl.window_rule({ monitor='DP-1',\n  fullscreen=true })",
+      },
+      {
+        kicker: "STAGE 04 · ASAHI APPLE-DCP DISPLAYPORT ALT-MODE",
+        title: "297 MHz Pixel Clock Uncompressed 3840×1080",
+        body: "Apple DCP scans out exact 3840×1080 @ 60 Hz (16.59 MB/frame XRGB8888, ~1.00 GB/s framebuffer bandwidth, ~5.97 Gbps 24-bit RGB on DP). Left eye spans x = 0..1919 and Right eye spans x = 1920..3839 with zero subpixel resampling.",
+        code: "mode: 3840x1080 @ 60.00 Hz (CVT-RB)\npixel_clock = 297.0 MHz\nfb_bytes = 3840 * 1080 * 4 = 16.59 MB",
+      },
+      {
+        kicker: "STAGE 05 · XREAL 1S X1 CHIP & BIRDBATH MICRO-OLED",
+        title: "Optical AR Transparency & Panum Comfort Zone",
+        body: "The X1 spatial chip routes each 1920×1080 half to its Sony Micro-OLED panel. Pure #000000 emits 0 nits through Clear electrochromic lenses, floating glowing geometry inside the ±1.15° (±48 px) comfort envelope.",
+        code: "41.74 px/deg  (1920 px / ~46° H-FOV)\ncomfort <= +-48 px  |  bezel >= 8%\ncards near Z=0 -> effortless reading",
+      },
+    ];
+
+    const profiles = {
+      bloom:   { ms: [0.4, 2.4, 0.9, 0.6, 0.8], labels: ["JS", "AGX + Bloom", "KMS", "DP", "X1"] },
+      nobloom: { ms: [0.3, 0.7, 0.5, 0.4, 0.4], labels: ["JS", "AGX", "KMS", "DP", "X1"] },
+      layers:  { ms: [0.2, 0.4, 0.3, 0.3, 0.3], labels: ["DOM", "Comp", "KMS", "DP", "X1"] },
+    };
+
+    function applyProfile(key) {
+      const p = profiles[key];
+      if (!p) return;
+      const total = p.ms.reduce((a, b) => a + b, 0);
+      const budget = 16.67;
+      const idle = Math.max(0, budget - total);
+      p.ms.forEach((v, i) => {
+        const badge = document.getElementById(`ms-${i}`);
+        if (badge) badge.textContent = `${v.toFixed(1)} ms`;
+        const seg = document.getElementById(`seg-${i}`);
+        if (seg) {
+          seg.style.width = `${Math.max(2.4, (v / budget) * 100).toFixed(1)}%`;
+          seg.textContent = p.labels[i];
+        }
+      });
+      const idleSeg = document.getElementById("seg-idle");
+      if (idleSeg) {
+        idleSeg.style.width = `${Math.max(5, (idle / budget) * 100).toFixed(1)}%`;
+        idleSeg.textContent = `Idle Vsync Headroom (${idle.toFixed(1)} ms)`;
+      }
+      const sum = document.getElementById("tlSummary");
+      if (sum) {
+        sum.textContent = `Active Work: ${total.toFixed(1)} ms (${Math.round((total / budget) * 100)}%) · Thermal Headroom: ${idle.toFixed(1)} ms`;
+      }
+      document.querySelectorAll("[data-profile]").forEach((btn) => {
+        btn.classList.toggle("is-active", btn.getAttribute("data-profile") === key);
+      });
+    }
+
+    function selectStage(idx) {
+      const d = stageData[idx];
+      if (!d) return;
+      document.querySelectorAll("[data-stage]").forEach((el) => {
+        el.classList.toggle("is-selected", Number(el.getAttribute("data-stage")) === idx);
+      });
+      document.getElementById("inspKicker").textContent = d.kicker;
+      document.getElementById("inspTitle").textContent = d.title;
+      document.getElementById("inspBody").textContent = d.body;
+      document.getElementById("inspCode").textContent = d.code;
+    }
+
+    document.querySelectorAll("[data-stage]").forEach((card) => {
+      card.addEventListener("click", () => selectStage(Number(card.getAttribute("data-stage"))));
+    });
+    document.querySelectorAll("[data-profile]").forEach((btn) => {
+      btn.addEventListener("click", () => applyProfile(btn.getAttribute("data-profile")));
+    });
+  </script>
+  <script type="module" src="/runtime/holofact-layers.js"></script>
+</body>
+</html>

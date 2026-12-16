@@ -1,0 +1,329 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>XREAL 1S Holofacts Stack — 2.5D Diorama</title>
+  <style>
+    .stage-shell {
+      position: relative;
+      width: 1920px;
+      height: 1080px;
+      background: #000000;
+      color: #d8e6e2;
+      font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+      overflow: hidden;
+    }
+    .layer-abs {
+      position: absolute;
+      inset: 0;
+      pointer-events: none;
+    }
+    .header-band {
+      position: absolute;
+      left: 200px;
+      right: 200px;
+      top: 56px;
+      display: flex;
+      justify-content: space-between;
+      align-items: baseline;
+      border-bottom: 1px solid rgba(85, 234, 212, 0.28);
+      padding-bottom: 16px;
+    }
+    .header-title {
+      font-size: 36px;
+      font-weight: 700;
+      color: #e6f2ef;
+      letter-spacing: -0.01em;
+    }
+    .header-title span {
+      color: #55ead4;
+    }
+    .header-meta {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 18px;
+      color: #6f8d88;
+    }
+    .nodes-grid {
+      position: absolute;
+      left: 190px;
+      right: 190px;
+      top: 230px;
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 32px;
+      pointer-events: auto;
+    }
+    .arch-card {
+      background: rgba(5, 13, 17, 0.92);
+      border: 1.5px solid rgba(85, 234, 212, 0.42);
+      border-radius: 18px;
+      padding: 26px 24px;
+      cursor: pointer;
+      transition: border-color 0.2s ease, box-shadow 0.2s ease, background 0.2s ease;
+    }
+    .arch-card.hf-hover,
+    .arch-card:hover,
+    .arch-card.is-selected {
+      border-color: #55ead4;
+      background: rgba(8, 22, 27, 0.96);
+      box-shadow: 0 0 28px rgba(85, 234, 212, 0.22);
+    }
+    .arch-card.accent-gold { border-color: rgba(242, 184, 75, 0.48); }
+    .arch-card.accent-gold.is-selected,
+    .arch-card.accent-gold.hf-hover { border-color: #f2b84b; box-shadow: 0 0 28px rgba(242, 184, 75, 0.22); }
+    .arch-card.accent-blue { border-color: rgba(78, 196, 232, 0.48); }
+    .arch-card.accent-blue.is-selected,
+    .arch-card.accent-blue.hf-hover { border-color: #4ec4e8; box-shadow: 0 0 28px rgba(78, 196, 232, 0.22); }
+    .arch-card.accent-mag { border-color: rgba(201, 123, 232, 0.48); }
+    .arch-card.accent-mag.is-selected,
+    .arch-card.accent-mag.hf-hover { border-color: #c97be8; box-shadow: 0 0 28px rgba(201, 123, 232, 0.22); }
+
+    .card-kicker {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 14px;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      color: #55ead4;
+      margin-bottom: 10px;
+    }
+    .accent-gold .card-kicker { color: #f2b84b; }
+    .accent-blue .card-kicker { color: #4ec4e8; }
+    .accent-mag .card-kicker { color: #c97be8; }
+    .card-title {
+      font-size: 26px;
+      font-weight: 700;
+      color: #e6f2ef;
+      margin: 0 0 12px 0;
+    }
+    .card-desc {
+      font-size: 18px;
+      line-height: 1.45;
+      color: #bfd3ce;
+      margin: 0 0 16px 0;
+    }
+    .card-code {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 15px;
+      color: #55ead4;
+      background: rgba(0, 0, 0, 0.6);
+      border: 1px solid rgba(111, 141, 136, 0.3);
+      border-radius: 10px;
+      padding: 10px 12px;
+      line-height: 1.5;
+    }
+    .detail-panel {
+      position: absolute;
+      left: 240px;
+      right: 240px;
+      top: 635px;
+      background: rgba(5, 13, 17, 0.92);
+      border: 1.5px solid rgba(78, 196, 232, 0.45);
+      border-radius: 16px;
+      padding: 22px 28px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 28px;
+    }
+    .detail-heading {
+      font-size: 22px;
+      font-weight: 700;
+      color: #e6f2ef;
+      margin-bottom: 6px;
+    }
+    .detail-body {
+      font-size: 18px;
+      color: #bfd3ce;
+      line-height: 1.4;
+    }
+    .detail-metric {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 20px;
+      color: #55ead4;
+      white-space: nowrap;
+      padding: 10px 18px;
+      border-radius: 12px;
+      background: rgba(85, 234, 212, 0.08);
+      border: 1px solid rgba(85, 234, 212, 0.35);
+    }
+    .popout-strip {
+      position: absolute;
+      left: 340px;
+      right: 340px;
+      top: 810px;
+      display: flex;
+      justify-content: center;
+      gap: 26px;
+      pointer-events: none;
+    }
+    .pill {
+      padding: 14px 24px;
+      border-radius: 999px;
+      background: rgba(5, 16, 20, 0.94);
+      border: 1.5px solid #55ead4;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 18px;
+      font-weight: 600;
+      color: #e6f2ef;
+      box-shadow: 0 8px 30px rgba(0, 0, 0, 0.7);
+    }
+    .pill strong {
+      color: #55ead4;
+    }
+    .pill.gold {
+      border-color: #f2b84b;
+    }
+    .pill.gold strong {
+      color: #f2b84b;
+    }
+  </style>
+</head>
+<body>
+  <script type="application/json" data-holofact-steps>
+    [
+      { "title": "1. Full Spatial Stack", "subtitle": "Four depth planes from recessed grid to floating KPI pills" },
+      { "title": "2. Hardware & IMU Stream", "subtitle": "XREAL 1S port 52998 (1399 Hz) & port 52999 control RPCs" },
+      { "title": "3. xreal-sense & WS Bridge", "subtitle": "60 Hz Madgwick fusion bridged cleanly while viewer is open" },
+      { "title": "4. Dual-Mode Holofacts", "subtitle": "728px Mono in T3 Code -> 3840x1080 Full-SBS on DP-1" }
+    ]
+  </script>
+
+  <div
+    class="stage-shell"
+    data-holofact="layers"
+    data-title="XREAL 1S Holofacts Stack"
+    data-base-disparity="16"
+    data-head-parallax="24"
+  >
+    <!-- Plane 1: Recessed deep telemetry backdrop (depth +1.5 -> -24px uncrossed) -->
+    <svg class="layer-abs" data-depth="1.5" data-name="bg-grid" viewBox="0 0 1920 1080">
+      <defs>
+        <radialGradient id="holoGlow" cx="50%" cy="46%" r="48%">
+          <stop offset="0%" stop-color="#55ead4" stop-opacity="0.14" />
+          <stop offset="65%" stop-color="#4ec4e8" stop-opacity="0.03" />
+          <stop offset="100%" stop-color="#000000" stop-opacity="0" />
+        </radialGradient>
+        <pattern id="gridPat" width="80" height="80" patternUnits="userSpaceOnUse">
+          <path d="M 80 0 L 0 0 0 80" fill="none" stroke="#153c40" stroke-width="1" opacity="0.45" />
+        </pattern>
+      </defs>
+      <rect x="0" y="0" width="1920" height="1080" fill="url(#holoGlow)" />
+      <rect x="160" y="130" width="1600" height="820" fill="url(#gridPat)" opacity="0.6" />
+    </svg>
+
+    <!-- Plane 2: Recessed SVG signal flow arrows (depth +0.75 -> -12px uncrossed) -->
+    <svg class="layer-abs" data-depth="0.75" data-name="signal-arrows" viewBox="0 0 1920 1080">
+      <defs>
+        <linearGradient id="flowCyan" x1="0%" y1="0%" x2="100%" y2="0%">
+          <stop offset="0%" stop-color="#55ead4" />
+          <stop offset="100%" stop-color="#4ec4e8" />
+        </linearGradient>
+        <linearGradient id="flowGold" x1="0%" y1="0%" x2="100%" y2="0%">
+          <stop offset="0%" stop-color="#4ec4e8" />
+          <stop offset="100%" stop-color="#f2b84b" />
+        </linearGradient>
+        <marker id="arrowHead" markerWidth="10" markerHeight="10" refX="7" refY="3.5" orient="auto">
+          <polygon points="0 0, 8 3.5, 0 7" fill="#55ead4" />
+        </marker>
+      </defs>
+      <path d="M 545 410 L 605 410" stroke="url(#flowCyan)" stroke-width="3.5" marker-end="url(#arrowHead)" />
+      <path d="M 935 410 L 995 410" stroke="url(#flowCyan)" stroke-width="3.5" marker-end="url(#arrowHead)" />
+      <path d="M 1325 410 L 1385 410" stroke="url(#flowGold)" stroke-width="3.5" marker-end="url(#arrowHead)" />
+      <path d="M 960 585 L 960 632" stroke="#4ec4e8" stroke-width="2.5" stroke-dasharray="6 5" />
+    </svg>
+
+    <!-- Plane 3: Zero-parallax focal plane (depth 0.0 -> razor-sharp 1080p text!) -->
+    <header class="header-band" data-depth="0.0" data-name="header">
+      <div class="header-title"><span>Holofacts</span> · 2.5D Stereoscopic Architecture</div>
+      <div class="header-meta">DP-1 · 3840×1080@60Hz Full-SBS · Z = 0px Focal Plane</div>
+    </header>
+
+    <section class="nodes-grid" data-depth="0.0" data-name="architecture-cards">
+      <article class="arch-card is-selected" data-step="0,1" data-node="hw" tabindex="0">
+        <div class="card-kicker">01 · Hardware</div>
+        <h2 class="card-title">XREAL 1S Optics</h2>
+        <p class="card-desc">Sony Micro-OLED panels with birdbath transparency and X1 spatial chip.</p>
+        <div class="card-code">TCP :52998 · 1399 Hz IMU<br/>TCP :52999 · mode-3d RPC</div>
+      </article>
+
+      <article class="arch-card accent-blue" data-step="0,1,2" data-node="daemon" tabindex="0">
+        <div class="card-kicker">02 · Rust Daemon</div>
+        <h2 class="card-title">xreal-sense</h2>
+        <p class="card-desc">6-DOF Madgwick AHRS, ZUPT bias tracking, and dynamic 60 Hz Unix IPC.</p>
+        <div class="card-code">xreal-sense.sock (NDJSON)<br/>0% idle CPU when unused</div>
+      </article>
+
+      <article class="arch-card accent-mag" data-step="0,2,3" data-node="launcher" tabindex="0">
+        <div class="card-kicker">03 · Launcher & WS</div>
+        <h2 class="card-title">holofact-view</h2>
+        <p class="card-desc">Crash-safe DP-1 3840×1080 scale=1 lifecycle + ephemeral WS pose bridge.</p>
+        <div class="card-code">127.0.0.1 /runtime/*<br/>Esc -> instant 2D restore</div>
+      </article>
+
+      <article class="arch-card accent-gold" data-step="0,3" data-node="runtime" tabindex="0">
+        <div class="card-kicker">04 · Dual Runtime</div>
+        <h2 class="card-title">Stereo & 2.5D</h2>
+        <p class="card-desc">Off-axis Three.js volumetrics and synchronized DOM/SVG depth layers.</p>
+        <div class="card-code">Mono in T3 html_render<br/>Full-SBS + Holofact.audit()</div>
+      </article>
+    </section>
+
+    <div class="detail-panel" data-depth="0.0" data-name="detail-panel">
+      <div>
+        <div class="detail-heading" id="detailTitle">XREAL 1S Optics — Birdbath Micro-OLED</div>
+        <div class="detail-body" id="detailBody">Pure #000000 pixels emit zero light, turning Clear electrochromic lenses into floating AR glass. Click any node above to inspect its contract.</div>
+      </div>
+      <div class="detail-metric" id="detailMetric">1920×1080 / eye</div>
+    </div>
+
+    <!-- Plane 4: Gentle pop-out foreground KPI strip (depth -0.45 -> +7.2px crossed, well inside 8% margin) -->
+    <div class="popout-strip" data-depth="-0.45" data-name="kpi-pills" data-allow-popout-text>
+      <div class="pill"><strong>0 nit</strong> #000000 AR Void</div>
+      <div class="pill gold"><strong>±0.58°</strong> Panum Comfort Budget</div>
+      <div class="pill"><strong>60 Hz</strong> Head Parallax Bridge</div>
+    </div>
+  </div>
+
+  <script>
+    const details = {
+      hw: {
+        title: "XREAL 1S Optics — Birdbath Micro-OLED",
+        body: "Pure #000000 pixels emit zero light, turning Clear electrochromic lenses into floating AR glass. Port 52998 streams 1 kHz IMU + 400 Hz Mag with zero drops.",
+        metric: "1920×1080 / eye",
+      },
+      daemon: {
+        title: "xreal-sense — Dynamic 60 Hz Sensor Hub",
+        body: "Subscribing at rate_hz: 60 dynamically lifts internal broadcast cadence from 30 Hz to 60 Hz while keeping 0% serialization overhead when idle.",
+        metric: "60 Hz NDJSON",
+      },
+      launcher: {
+        title: "holofact-view — Crash-Safe Display Orchestrator",
+        body: "Snapshots state to $XDG_RUNTIME_DIR, enforces DP-1 scale=1 in-memory only without mutating ~/.local/state/xreal/scale, and restores 1920×1200@120Hz on Esc/SIGTERM.",
+        metric: "Zero state drift",
+      },
+      runtime: {
+        title: "Holofact Runtime — Automated Optical Guardrails",
+        body: "Enforces parallel off-axis asymmetric frustums, zero-parallax text planes, SVG #id isolation across eyes, and automated headless GPU audit().",
+        metric: "audit().ok === true",
+      },
+    };
+    document.querySelectorAll("[data-node]").forEach((card) => {
+      card.addEventListener("click", () => {
+        const key = card.getAttribute("data-node");
+        const d = details[key];
+        if (!d) return;
+        document.querySelectorAll("[data-node]").forEach((c) => c.classList.remove("is-selected"));
+        card.classList.add("is-selected");
+        const t = document.getElementById("detailTitle");
+        const b = document.getElementById("detailBody");
+        const m = document.getElementById("detailMetric");
+        if (t) t.textContent = d.title;
+        if (b) b.textContent = d.body;
+        if (m) m.textContent = d.metric;
+      });
+    });
+  </script>
+  <script type="module" src="/runtime/holofact-layers.js"></script>
+</body>
+</html>

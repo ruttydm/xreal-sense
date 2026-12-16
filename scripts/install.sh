@@ -5,7 +5,9 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 BIN_DIR="${HOME}/.local/bin"
 UNIT_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
 CFG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/xreal-sense"
-APP_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/applications"
+DATA_DIR="${XDG_DATA_HOME:-$HOME/.local/share}"
+APP_DIR="${DATA_DIR}/applications"
+HOLO_DIR="${DATA_DIR}/holofacts"
 
 cargo build --release --manifest-path "$REPO_ROOT/Cargo.toml"
 
@@ -16,6 +18,36 @@ install -m 0644 "$REPO_ROOT/systemd/xreal-sense.service" "$UNIT_DIR/xreal-sense.
 if [[ ! -f "$CFG_DIR/config.toml" ]]; then
   install -m 0644 "$REPO_ROOT/config/example.toml" "$CFG_DIR/config.toml"
   echo "Installed default config to $CFG_DIR/config.toml"
+fi
+
+if [[ -d "$REPO_ROOT/holofacts" ]]; then
+  mkdir -p "$HOLO_DIR/bin" "$HOLO_DIR/lib" "$HOLO_DIR/runtime" "$HOLO_DIR/templates"
+  install -m 0755 "$REPO_ROOT/holofacts/bin/holofact-view" "$HOLO_DIR/bin/holofact-view"
+  install -m 0644 "$REPO_ROOT/holofacts/lib/"*.mjs "$HOLO_DIR/lib/"
+  install -m 0644 "$REPO_ROOT/holofacts/runtime/"*.js "$HOLO_DIR/runtime/"
+  install -m 0644 "$REPO_ROOT/holofacts/templates/"*.html "$HOLO_DIR/templates/"
+  if [[ -f /usr/share/omarchy/default/games/vibes/three.min.js ]]; then
+    ln -sfn /usr/share/omarchy/default/games/vibes/three.min.js "$HOLO_DIR/runtime/three.min.js"
+  fi
+  ln -sfn "$HOLO_DIR/bin/holofact-view" "$BIN_DIR/holofact-view"
+  echo "Installed Holofacts runtime & CLI to $HOLO_DIR and $BIN_DIR/holofact-view"
+fi
+
+if [[ -d "$REPO_ROOT/skills/holofact" ]]; then
+  skill_dirs=(
+    "$HOME/.agents/skills"
+    "$HOME/.claude/skills"
+    "$HOME/.codex/skills"
+    "$HOME/.gemini/config/skills"
+  )
+  for agy_dir in "$HOME"/.t3/userdata/providers/antigravity/*/config/skills; do
+    [[ -d "$agy_dir" ]] && skill_dirs+=("$agy_dir")
+  done
+  for sdir in "${skill_dirs[@]}"; do
+    mkdir -p "$sdir"
+    ln -sfn "$REPO_ROOT/skills/holofact" "$sdir/holofact"
+  done
+  echo "Linked holofact agent skill into ${#skill_dirs[@]} harness directories"
 fi
 
 if command -v cmake >/dev/null 2>&1 && [[ -f "$REPO_ROOT/panel/CMakeLists.txt" ]]; then

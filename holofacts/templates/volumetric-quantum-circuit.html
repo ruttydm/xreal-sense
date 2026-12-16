@@ -1,0 +1,580 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Quantum Entanglement & Bloch Spheres — Holofact</title>
+</head>
+<body>
+  <div id="holofact-root"></div>
+  <script type="module">
+    import { Holofact, THREE } from "/runtime/holofact-stereo.js";
+
+    const hf = Holofact.volumetric({
+      title: "Quantum Entanglement · Bell State |Φ⁺⟩",
+      background: "#000000",
+      fov: 40,
+      bloom: true,
+      bloomStrength: 0.36,
+      bloomRadius: 0.32,
+      bloomThreshold: 0.52,
+      headParallax: 0.35,
+      monoHeight: 450,
+      steps: [
+        {
+          title: "1. Ground State |00⟩",
+          subtitle: "Both qubits separable at the +Z north pole",
+          focus: [0, 0.04, 0],
+          cam: [0, 0.42, 4.15],
+        },
+        {
+          title: "2. Hadamard Gate (H ⊗ I)",
+          subtitle: "Qubit A rotates onto the equatorial superposition |+⟩",
+          focus: [-0.15, 0.08, 0],
+          cam: [-0.85, 0.56, 4.25],
+        },
+        {
+          title: "3. Relative Phase Precession Rz(φ)",
+          subtitle: "Equatorial azimuth rotates phase while |0⟩/|1⟩ probabilities stay 50/50",
+          focus: [-0.12, 0.1, 0],
+          cam: [-0.62, 1.05, 4.2],
+        },
+        {
+          title: "4. CNOT Entanglement → |Φ⁺⟩",
+          subtitle: "Local Bloch vectors shrink to r = 0 (maximally mixed) as joint correlations peak",
+          focus: [0, 0.08, 0],
+          cam: [0.0, 0.52, 4.05],
+        },
+        {
+          title: "5. Correlated Bell Measurement",
+          subtitle: "Projective collapse snaps both qubits identically into |00⟩ or |11⟩",
+          focus: [0, 0.0, 0],
+          cam: [0.95, 0.56, 3.95],
+        },
+      ],
+    });
+
+    // -------------------------------------------------------------------------
+    // Exact 2-Qubit Complex State Vector Math: [re00,im00, re01,im01, re10,im10, re11,im11]
+    // -------------------------------------------------------------------------
+    function computeBlochAndEntropy(psi) {
+      // Reduced density matrix rhoA = Tr_B(|psi><psi|)
+      // rhoA_00 = |a00|^2 + |a01|^2, rhoA_11 = |a10|^2 + |a11|^2
+      // rhoA_01 = a00 * conj(a10) + a01 * conj(a11)
+      const [r00, i00, r01, i01, r10, i10, r11, i11] = psi;
+      const p00 = r00 * r00 + i00 * i00;
+      const p01 = r01 * r01 + i01 * i01;
+      const p10 = r10 * r10 + i10 * i10;
+      const p11 = r11 * r11 + i11 * i11;
+
+      const a00 = p00 + p01;
+      const a11 = p10 + p11;
+      const a01re = r00 * r10 + i00 * i10 + r01 * r11 + i01 * i11;
+      const a01im = i00 * r10 - r00 * i10 + i01 * r11 - r01 * i11;
+      const blochA = [2 * a01re, -2 * a01im, a00 - a11]; // [x, y, z] in physics coords (z=up)
+
+      // Reduced density matrix rhoB = Tr_A(|psi><psi|)
+      const b00 = p00 + p10;
+      const b11 = p01 + p11;
+      const b01re = r00 * r01 + i00 * i01 + r10 * r11 + i10 * i11;
+      const b01im = i00 * r01 - r00 * i01 + i10 * r11 - r10 * i11;
+      const blochB = [2 * b01re, -2 * b01im, b00 - b11];
+
+      // Von Neumann entanglement entropy S(rhoA) = -lambda+ log2(lambda+) - lambda- log2(lambda-)
+      const rLen = Math.min(1, Math.hypot(blochA[0], blochA[1], blochA[2]));
+      const lp = Math.max(1e-9, 0.5 * (1 + rLen));
+      const lm = Math.max(1e-9, 0.5 * (1 - rLen));
+      const entropy =
+        rLen > 0.9999 ? 0 : -(lp * Math.log2(lp) + lm * Math.log2(lm));
+
+      // Joint Z-Z correlation <Z (x) Z> = p00 - p01 - p10 + p11
+      const zzCorr = p00 - p01 - p10 + p11;
+
+      const probs = [p00, p01, p10, p11];
+      const phases = [
+        Math.atan2(i00, r00),
+        Math.atan2(i01, r01),
+        Math.atan2(i10, r10),
+        Math.atan2(i11, r11),
+      ];
+      return { blochA, blochB, rLen, entropy, zzCorr, probs, phases };
+    }
+
+    // -------------------------------------------------------------------------
+    // Build a Holographic Bloch Sphere Rig (meridians, axes, glowing state vector)
+    // -------------------------------------------------------------------------
+    function createBlochSphere(name, xOffset, accentHex) {
+      const group = new THREE.Group();
+      group.name = name;
+      group.position.set(xOffset, 0.14, 0.0);
+      hf.scene.add(group);
+
+      const R = 0.48;
+
+      // Translucent glass shell
+      const shell = new THREE.Mesh(
+        new THREE.SphereGeometry(R, 36, 24),
+        new THREE.MeshPhysicalMaterial({
+          color: accentHex,
+          transparent: true,
+          opacity: 0.08,
+          roughness: 0.15,
+          metalness: 0.1,
+          depthWrite: false,
+        })
+      );
+      shell.name = `${name}-shell`;
+      group.add(shell);
+
+      // Equator + 2 orthogonal meridians
+      const ringMat = new THREE.MeshBasicMaterial({
+        color: accentHex,
+        transparent: true,
+        opacity: 0.34,
+      });
+      const eq = new THREE.Mesh(new THREE.TorusGeometry(R, 0.0045, 8, 64), ringMat);
+      eq.rotation.x = Math.PI / 2;
+      const merXZ = new THREE.Mesh(new THREE.TorusGeometry(R, 0.0035, 8, 64), ringMat);
+      const merYZ = new THREE.Mesh(new THREE.TorusGeometry(R, 0.0035, 8, 64), ringMat);
+      merYZ.rotation.y = Math.PI / 2;
+      group.add(eq, merXZ, merYZ);
+
+      // Subtle latitude rings (+45 deg and -45 deg)
+      const latR = R * Math.cos(Math.PI / 4);
+      const latY = R * Math.sin(Math.PI / 4);
+      const latMat = new THREE.MeshBasicMaterial({
+        color: accentHex,
+        transparent: true,
+        opacity: 0.16,
+      });
+      const latTop = new THREE.Mesh(new THREE.TorusGeometry(latR, 0.0025, 8, 48), latMat);
+      latTop.rotation.x = Math.PI / 2;
+      latTop.position.y = latY;
+      const latBot = latTop.clone();
+      latBot.position.y = -latY;
+      group.add(latTop, latBot);
+
+      // Orthogonal basis axes (Z = vertical Y in Three.js, X = right +X, Y = forward +Z)
+      const axisMat = new THREE.LineBasicMaterial({
+        color: 0x3a646a,
+        transparent: true,
+        opacity: 0.65,
+      });
+      const axisGeo = new THREE.BufferGeometry().setFromPoints([
+        new THREE.Vector3(-R * 1.15, 0, 0), new THREE.Vector3(R * 1.15, 0, 0),
+        new THREE.Vector3(0, -R * 1.15, 0), new THREE.Vector3(0, R * 1.15, 0),
+        new THREE.Vector3(0, 0, -R * 1.15), new THREE.Vector3(0, 0, R * 1.15),
+      ]);
+      const axes = new THREE.LineSegments(axisGeo, axisMat);
+      group.add(axes);
+
+      // Pole markers |0> (top) and |1> (bottom)
+      const poleGeo = new THREE.SphereGeometry(0.022, 12, 12);
+      const north = new THREE.Mesh(poleGeo, new THREE.MeshBasicMaterial({ color: 0x55ead4 }));
+      north.position.y = R;
+      const south = new THREE.Mesh(poleGeo, new THREE.MeshBasicMaterial({ color: 0xea546c }));
+      south.position.y = -R;
+      group.add(north, south);
+
+      // Inner mixed-state core glow (lights up when |r| shrinks to 0 under entanglement!)
+      const coreGlow = new THREE.Mesh(
+        new THREE.SphereGeometry(0.065, 16, 16),
+        new THREE.MeshBasicMaterial({ color: 0xc97be8, transparent: true, opacity: 0.15 })
+      );
+      group.add(coreGlow);
+
+      // Bloch vector shaft + tip + equatorial projection shadow
+      const arrowGroup = new THREE.Group();
+      const shaft = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.011, 0.011, 1.0, 12),
+        new THREE.MeshBasicMaterial({ color: 0xf2b84b })
+      );
+      shaft.position.y = 0.5;
+      const tip = new THREE.Mesh(
+        new THREE.ConeGeometry(0.036, 0.095, 14),
+        new THREE.MeshBasicMaterial({ color: 0xffd073 })
+      );
+      tip.position.y = 1.0;
+      arrowGroup.add(shaft, tip);
+      group.add(arrowGroup);
+
+      // Tip trail ring
+      const tipOrb = new THREE.Mesh(
+        new THREE.SphereGeometry(0.028, 12, 12),
+        new THREE.MeshBasicMaterial({ color: 0xffd073 })
+      );
+      group.add(tipOrb);
+
+      // Equatorial phase projection line
+      const projPositions = new Float32Array(9);
+      const projGeo = new THREE.BufferGeometry();
+      projGeo.setAttribute("position", new THREE.BufferAttribute(projPositions, 3));
+      const projLine = new THREE.Line(
+        projGeo,
+        new THREE.LineBasicMaterial({ color: 0xf2b84b, transparent: true, opacity: 0.55 })
+      );
+      group.add(projLine);
+
+      // Measurement flash ring
+      const flashRing = new THREE.Mesh(
+        new THREE.TorusGeometry(R * 1.08, 0.014, 10, 48),
+        new THREE.MeshBasicMaterial({ color: 0x55ead4, transparent: true, opacity: 0.0 })
+      );
+      flashRing.rotation.x = Math.PI / 2;
+      group.add(flashRing);
+
+      const upVec = new THREE.Vector3(0, 1, 0);
+      const dirVec = new THREE.Vector3();
+
+      return {
+        group,
+        R,
+        coreGlow,
+        flashRing,
+        setBloch(bx, by, bz, entanglement) {
+          // Map physics (bx, by, bz) -> Three.js (x = bx, y = bz [north pole], z = by)
+          const len = Math.hypot(bx, by, bz);
+          const worldLen = len * R;
+          if (worldLen < 0.02) {
+            arrowGroup.visible = false;
+            tipOrb.position.set(0, 0, 0);
+            projLine.visible = false;
+          } else {
+            arrowGroup.visible = true;
+            projLine.visible = true;
+            dirVec.set(bx, bz, by).normalize();
+            arrowGroup.quaternion.setFromUnitVectors(upVec, dirVec);
+            arrowGroup.scale.set(1, worldLen, 1);
+            const tx = bx * R;
+            const ty = bz * R;
+            const tz = by * R;
+            tipOrb.position.set(tx, ty, tz);
+
+            projPositions[0] = 0; projPositions[1] = 0; projPositions[2] = 0;
+            projPositions[3] = tx; projPositions[4] = 0; projPositions[5] = tz;
+            projPositions[6] = tx; projPositions[7] = ty; projPositions[8] = tz;
+            projGeo.attributes.position.needsUpdate = true;
+          }
+          coreGlow.material.opacity = 0.12 + entanglement * 0.78;
+          coreGlow.scale.setScalar(0.8 + entanglement * 0.75);
+        },
+      };
+    }
+
+    const qA = createBlochSphere("qubit-A", -0.82, 0x55ead4);
+    const qB = createBlochSphere("qubit-B", +0.82, 0x4ec4e8);
+
+    // Compact qubit labels below poles (bloom-free uiScene!)
+    hf.addCard({ name: "lbl-qA", title: "Qubit A", width: 0.42, accent: "#55ead4", position: [-0.82, -0.46, 0.0] });
+    hf.addCard({ name: "lbl-qB", title: "Qubit B", width: 0.42, accent: "#4ec4e8", position: [+0.82, -0.46, 0.0] });
+
+    // -------------------------------------------------------------------------
+    // Entanglement Helical Field Bridge between Qubit A and Qubit B
+    // -------------------------------------------------------------------------
+    const bridgeGroup = new THREE.Group();
+    bridgeGroup.name = "entanglement-bridge";
+    bridgeGroup.position.set(0, 0.14, 0);
+    hf.scene.add(bridgeGroup);
+
+    const strandCount = 3;
+    const strandPts = 48;
+    const strands = [];
+    const strandColors = [0xc97be8, 0x55ead4, 0x4ec4e8];
+
+    for (let s = 0; s < strandCount; s++) {
+      const posArr = new Float32Array(strandPts * 3);
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute("position", new THREE.BufferAttribute(posArr, 3));
+      const mat = new THREE.LineBasicMaterial({
+        color: strandColors[s],
+        transparent: true,
+        opacity: 0.0,
+      });
+      const line = new THREE.Line(geo, mat);
+      line.name = `entangle-strand-${s}`;
+      bridgeGroup.add(line);
+      strands.push({ geo, posArr, mat, phaseOffset: (s * Math.PI * 2) / strandCount });
+    }
+
+    // Correlated photon pulses travelling symmetrically outward from bridge center
+    const photonGeo = new THREE.SphereGeometry(0.032, 12, 12);
+    const photons = [];
+    for (let i = 0; i < 6; i++) {
+      const mesh = new THREE.Mesh(
+        photonGeo,
+        new THREE.MeshBasicMaterial({
+          color: i % 2 === 0 ? 0xc97be8 : 0x55ead4,
+          transparent: true,
+          opacity: 0,
+        })
+      );
+      mesh.name = `entangle-photon-${i}`;
+      bridgeGroup.add(mesh);
+      photons.push({ mesh, dir: i % 2 === 0 ? -1 : 1, offset: (i * 0.31) % 1 });
+    }
+
+    // -------------------------------------------------------------------------
+    // Joint 4-Basis Complex Amplitude Visualizer (|00>, |01>, |10>, |11>)
+    // -------------------------------------------------------------------------
+    const basisLabels = ["|00⟩", "|01⟩", "|10⟩", "|11⟩"];
+    const basisColors = [0x55ead4, 0x4ec4e8, 0xf2b84b, 0xc97be8];
+    const barGroup = new THREE.Group();
+    barGroup.name = "amplitude-bars";
+    barGroup.position.set(0, -0.82, 0.06);
+    hf.scene.add(barGroup);
+
+    const bars = basisLabels.map((lbl, i) => {
+      const x = (i - 1.5) * 0.44;
+      const baseRing = new THREE.Mesh(
+        new THREE.RingGeometry(0.085, 0.105, 28),
+        new THREE.MeshBasicMaterial({
+          color: basisColors[i],
+          side: THREE.DoubleSide,
+          transparent: true,
+          opacity: 0.45,
+        })
+      );
+      baseRing.rotation.x = -Math.PI / 2;
+      baseRing.position.set(x, 0, 0);
+      barGroup.add(baseRing);
+
+      // Phase needle on the base disk showing arg(alpha_k)
+      const needleGeo = new THREE.BufferGeometry().setFromPoints([
+        new THREE.Vector3(0, 0.005, 0),
+        new THREE.Vector3(0.11, 0.005, 0),
+      ]);
+      const needle = new THREE.Line(
+        needleGeo,
+        new THREE.LineBasicMaterial({ color: 0xffd073 })
+      );
+      needle.position.set(x, 0, 0);
+      barGroup.add(needle);
+
+      // Vertical probability cylinder |alpha_k|^2
+      const col = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.062, 0.062, 1.0, 20),
+        new THREE.MeshStandardMaterial({
+          color: basisColors[i],
+          emissive: basisColors[i],
+          emissiveIntensity: 0.42,
+          roughness: 0.25,
+          metalness: 0.3,
+          transparent: true,
+          opacity: 0.88,
+        })
+      );
+      col.name = `prob-bar-${i}`;
+      col.position.set(x, 0.01, 0);
+      barGroup.add(col);
+
+      hf.addCard({
+        name: `basis-${i}`,
+        title: lbl,
+        width: 0.28,
+        accent: `#${basisColors[i].toString(16).padStart(6, "0")}`,
+        position: [x, -0.96, 0.0],
+      });
+
+      return { col, needle, baseRing };
+    });
+
+    // Subtle reference floor arc (audit-ignored)
+    const floorArc = new THREE.Mesh(
+      new THREE.RingGeometry(1.52, 1.55, 72),
+      new THREE.MeshBasicMaterial({
+        color: 0x164147,
+        side: THREE.DoubleSide,
+        transparent: true,
+        opacity: 0.38,
+      })
+    );
+    floorArc.rotation.x = -Math.PI / 2;
+    floorArc.position.set(0, -0.84, 0);
+    floorArc.userData.holofactAuditIgnore = true;
+    hf.scene.add(floorArc);
+
+    // Live-updating crisp post-bloom telemetry card at z = 0
+    const telemetryCard = hf.addCard({
+      name: "card-quantum-telemetry",
+      badge: "Step 1 · Separable Ground State",
+      title: "2-Qubit Quantum State Vector",
+      body: "Both Bloch vectors have length |r| = 1.00 (pure local states).",
+      code: "|ψ⟩ = 1.00|00⟩\nS(ρA) = 0.00 bits   ⟨Z⊗Z⟩ = +1.00",
+      position: [0.0, 1.02, 0.0],
+      width: 1.78,
+      accent: "#55ead4",
+    });
+
+    const stepMeta = [
+      {
+        badge: "Step 1 · Ground State |00⟩",
+        title: "Separable Product State",
+        body: "Both qubits sit at |0⟩ (+Z pole). Zero entanglement entropy.",
+        accent: "#55ead4",
+      },
+      {
+        badge: "Step 2 · Hadamard H ⊗ I",
+        title: "Single-Qubit Superposition",
+        body: "Qubit A rotates π/2 onto the equator |+⟩; Qubit B remains pure |0⟩.",
+        accent: "#4ec4e8",
+      },
+      {
+        badge: "Step 3 · Phase Gate Rz(φ)",
+        title: "Complex Phase Evolution",
+        body: "Relative phase φ spins the equator arrow & phase dial while |00⟩/|10⟩ stay 50/50.",
+        accent: "#f2b84b",
+      },
+      {
+        badge: "Step 4 · CNOT → Bell |Φ⁺⟩",
+        title: "Maximal Quantum Entanglement",
+        body: "Local Bloch vectors collapse to |r| = 0 (mixed) while joint |00⟩+|11⟩ stays pure.",
+        accent: "#c97be8",
+      },
+      {
+        badge: "Step 5 · Projective Measurement",
+        title: "Correlated Bell Collapse",
+        body: "Measuring Qubit A instantaneously fixes Qubit B with 100% ⟨Z⊗Z⟩ = +1 correlation.",
+        accent: "#55ead4",
+      },
+    ];
+
+    // Smooth continuous parameters across steps
+    let thetaA = 0; // Hadamard angle 0 -> pi/2
+    let phasePhi = 0;
+    let entangleMix = 0; // 0 = separable, 1 = CNOT Bell state
+    let measureTimer = 0;
+    let collapseOutcome = 0; // 0 = |00>, 1 = |11>
+    let collapseFlash = 0;
+    let lastCardStep = -1;
+    let lastCardUpdate = -1;
+
+    hf.onFrame((t, dt, { stepIndex }) => {
+      // Smoothly drive unitary targets for the active step
+      const targetTheta = stepIndex === 0 ? 0 : Math.PI / 2;
+      const targetEntangle = stepIndex >= 3 ? 1.0 : 0.0;
+      const k = 1 - Math.exp(-dt * 3.8);
+      thetaA += (targetTheta - thetaA) * k;
+      entangleMix += (targetEntangle - entangleMix) * k;
+
+      if (stepIndex === 2 || stepIndex === 3) {
+        phasePhi = (phasePhi + dt * 1.15) % (Math.PI * 2);
+      } else if (stepIndex <= 1) {
+        phasePhi *= Math.exp(-dt * 4);
+      }
+
+      // Compute exact 2-qubit complex amplitudes:
+      // Before CNOT: (cos(th/2)|0> + e^{i phi} sin(th/2)|1>) (x) |0>
+      // After CNOT (continuous controlled-X rotation by entangleMix * pi):
+      //   |00> -> cos(th/2)
+      //   |10> -> e^{i phi} sin(th/2) * cos(entangleMix * pi/2)
+      //   |11> -> e^{i phi} sin(th/2) * sin(entangleMix * pi/2)
+      let psi;
+      if (stepIndex === 4) {
+        measureTimer += dt;
+        if (measureTimer > 2.4) {
+          measureTimer = 0;
+          collapseOutcome = 1 - collapseOutcome;
+          collapseFlash = 1.0;
+        }
+        collapseFlash = Math.max(0, collapseFlash - dt * 1.8);
+        // Cycle: brief entangled pre-measurement (0..0.7s) -> collapsed |00> or |11> (0.7..2.4s)
+        const collapsed = measureTimer > 0.65;
+        if (collapsed) {
+          psi = collapseOutcome === 0
+            ? [1, 0, 0, 0, 0, 0, 0, 0]
+            : [0, 0, 0, 0, 0, 0, 1, 0];
+        } else {
+          const s = Math.SQRT1_2;
+          psi = [s, 0, 0, 0, 0, 0, s * Math.cos(phasePhi), s * Math.sin(phasePhi)];
+        }
+      } else {
+        collapseFlash = 0;
+        const c = Math.cos(thetaA * 0.5);
+        const s = Math.sin(thetaA * 0.5);
+        const ce = Math.cos(entangleMix * Math.PI * 0.5);
+        const se = Math.sin(entangleMix * Math.PI * 0.5);
+        const cp = Math.cos(phasePhi);
+        const sp = Math.sin(phasePhi);
+        psi = [c, 0, 0, 0, s * ce * cp, s * ce * sp, s * se * cp, s * se * sp];
+      }
+
+      const st = computeBlochAndEntropy(psi);
+      const entVis = stepIndex === 4 ? (measureTimer <= 0.65 ? 1.0 : 0.15) : st.entropy;
+
+      qA.setBloch(st.blochA[0], st.blochA[1], st.blochA[2], st.entropy);
+      qB.setBloch(st.blochB[0], st.blochB[1], st.blochB[2], st.entropy);
+
+      // Flash rings on Bell measurement collapse
+      const flashCol = collapseOutcome === 0 ? 0x55ead4 : 0xc97be8;
+      qA.flashRing.material.color.setHex(flashCol);
+      qB.flashRing.material.color.setHex(flashCol);
+      qA.flashRing.material.opacity = collapseFlash * 0.9;
+      qB.flashRing.material.opacity = collapseFlash * 0.9;
+      qA.flashRing.scale.setScalar(1 + (1 - collapseFlash) * 0.35);
+      qB.flashRing.scale.setScalar(1 + (1 - collapseFlash) * 0.35);
+
+      // Update helical entanglement bridge
+      for (const strand of strands) {
+        strand.mat.opacity = entVis * 0.72;
+        if (entVis > 0.01) {
+          for (let i = 0; i < strandPts; i++) {
+            const u = i / (strandPts - 1);
+            const x = (u - 0.5) * 1.64;
+            const env = Math.sin(u * Math.PI);
+            const angle = u * Math.PI * 4.5 - t * 2.4 + strand.phaseOffset;
+            const rad = (0.04 + 0.13 * env) * entVis;
+            strand.posArr[i * 3] = x;
+            strand.posArr[i * 3 + 1] = Math.cos(angle) * rad;
+            strand.posArr[i * 3 + 2] = Math.sin(angle) * rad;
+          }
+          strand.geo.attributes.position.needsUpdate = true;
+        }
+      }
+
+      for (const p of photons) {
+        const u = (p.offset + t * 0.55) % 1;
+        const x = p.dir * u * 0.78;
+        const env = Math.sin(u * Math.PI);
+        const angle = u * Math.PI * 3.5 + t * 3.0;
+        p.mesh.position.set(x, Math.cos(angle) * 0.08 * env, Math.sin(angle) * 0.08 * env);
+        p.mesh.material.opacity = entVis * env * 0.95;
+      }
+
+      // Update 4 joint probability/phase bars
+      for (let i = 0; i < 4; i++) {
+        const h = Math.max(0.015, st.probs[i] * 0.42);
+        bars[i].col.scale.set(1, h, 1);
+        bars[i].col.position.y = h * 0.5;
+        bars[i].col.material.emissiveIntensity = 0.25 + st.probs[i] * 0.9;
+        bars[i].needle.rotation.y = -st.phases[i];
+        bars[i].needle.visible = st.probs[i] > 0.02;
+      }
+
+      // Update live telemetry card at ~5 Hz or immediately on step switch
+      if (stepIndex !== lastCardStep || t - lastCardUpdate > 0.2) {
+        lastCardStep = stepIndex;
+        lastCardUpdate = t;
+        const meta = stepMeta[stepIndex] || stepMeta[0];
+        const terms = [];
+        for (let i = 0; i < 4; i++) {
+          const amp = Math.sqrt(st.probs[i]);
+          if (amp > 0.03) {
+            const phDeg = Math.round(((st.phases[i] * 180) / Math.PI + 360) % 360);
+            const phStr = phDeg > 4 && phDeg < 356 ? `·e^i${phDeg}°` : "";
+            terms.push(`${amp.toFixed(2)}${phStr}${basisLabels[i]}`);
+          }
+        }
+        const stateLine = `|ψ⟩ = ${terms.join(" + ") || "1.00|00⟩"}`;
+        const metricLine = `|rA|=${st.rLen.toFixed(2)}  S(ρA)=${st.entropy.toFixed(2)} bits  ⟨Z⊗Z⟩=${st.zzCorr >= 0 ? "+" : ""}${st.zzCorr.toFixed(2)}`;
+        telemetryCard.update({
+          badge: meta.badge,
+          title: meta.title,
+          body: meta.body,
+          accent: meta.accent,
+          code: `${stateLine}\n${metricLine}`,
+        });
+      }
+    });
+  </script>
+</body>
+</html>

@@ -269,6 +269,7 @@ async fn reload_config_in_place(
                     }
                 });
             }
+            hub.set_default_publish_hz(next.daemon.publish_hz);
             *cfg = next;
             eprintln!("xreal-sense: reloaded configuration");
             hub.emit_event(EventMessage::new(
@@ -310,10 +311,10 @@ async fn run_connected_session(
     let mut hz_window_count = 0u64;
     let mut measured_hz = 0.0f64;
 
-    // Internal broadcast cadence (cap at 120 Hz so high-rate subscribers like gestures can get up to 120 Hz,
-    // while each client throttles to its own subscribed `rate_hz`!).
-    let max_broadcast_interval = Duration::from_secs_f64(1.0 / cfg.daemon.publish_hz.clamp(30.0, 120.0));
-    let mut last_publish = Instant::now() - max_broadcast_interval;
+    // Internal broadcast cadence dynamically scales with the fastest active subscriber (up to 120 Hz),
+    // while each client throttles to its own subscribed `rate_hz` and 0-listener periods skip serialization.
+    let init_interval = Duration::from_secs_f64(1.0 / hub.effective_broadcast_hz());
+    let mut last_publish = Instant::now() - init_interval;
     let read_timeout = Duration::from_secs_f64(cfg.daemon.read_timeout_secs.clamp(0.5, 10.0));
 
     let make_device = |dev_id: Option<u64>, hz: f64| DeviceInfo {
@@ -469,7 +470,8 @@ async fn run_connected_session(
             hz_window_start = Instant::now();
         }
 
-        if state_dirty_event || last_publish.elapsed() >= max_broadcast_interval {
+        let broadcast_interval = Duration::from_secs_f64(1.0 / hub.effective_broadcast_hz());
+        if state_dirty_event || last_publish.elapsed() >= broadcast_interval {
             last_publish = Instant::now();
             hub.set_state(
                 StateMessage {
