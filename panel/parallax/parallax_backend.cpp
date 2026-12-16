@@ -110,6 +110,17 @@ ParallaxBackend::ParallaxBackend(bool previewMode, const QString &overrideStyle,
         }
     });
 
+    // Calm ~30 FPS animation clock (auto-stops when animate=false, style=wallpaper, or not worn)
+    m_animTimer.setInterval(33);
+    connect(&m_animTimer, &QTimer::timeout, this, [this]() {
+        const double dt = qBound(0.005, m_animClock.restart() / 1000.0, 0.1);
+        m_animPhase += dt * m_animationSpeed;
+        if (m_animPhase > 10000.0) {
+            m_animPhase = std::fmod(m_animPhase, 10000.0);
+        }
+        emit animChanged();
+    });
+
     refreshConfig();
     if (m_previewMode) {
         populatePreviewDemo();
@@ -118,6 +129,7 @@ ParallaxBackend::ParallaxBackend(bool previewMode, const QString &overrideStyle,
         connectHyprSocket();
         refreshHyprlandWindows();
     }
+    syncAnimTimer();
 }
 
 ParallaxBackend::~ParallaxBackend() {
@@ -166,9 +178,21 @@ void ParallaxBackend::populatePreviewDemo() {
     demo.append(right);
 
     m_windowRects = demo;
+    m_animPhase = 0.35;
     emit configChanged();
     emit poseChanged();
     emit windowsChanged();
+    syncAnimTimer();
+}
+
+void ParallaxBackend::syncAnimTimer() {
+    const bool needsAnim = m_animate && m_active && m_style != QStringLiteral("wallpaper");
+    if (needsAnim && !m_animTimer.isActive()) {
+        m_animClock.start();
+        m_animTimer.start();
+    } else if (!needsAnim && m_animTimer.isActive()) {
+        m_animTimer.stop();
+    }
 }
 
 void ParallaxBackend::loadThemeAndWallpaper() {
@@ -238,7 +262,10 @@ void ParallaxBackend::parseConfigJson(const QByteArray &data) {
         m_strength = qBound(0.2, p.value(QStringLiteral("strength")).toDouble(1.0), 2.0);
         m_tileShadows = p.value(QStringLiteral("tile_shadows")).toBool(true);
         m_invert = p.value(QStringLiteral("invert")).toBool(false);
+        m_animate = p.value(QStringLiteral("animate")).toBool(true);
+        m_animationSpeed = qBound(0.1, p.value(QStringLiteral("animation_speed")).toDouble(0.5), 2.0);
         emit configChanged();
+        syncAnimTimer();
         if (!m_previewMode) {
             refreshHyprlandWindows();
         }
@@ -417,7 +444,11 @@ void ParallaxBackend::handleSenseLine(const QByteArray &line) {
 
     m_connected = obj.value(QStringLiteral("connected")).toBool(false);
     m_worn = obj.value(QStringLiteral("worn")).toObject().value(QStringLiteral("worn")).toBool(false);
+    const bool prevActive = m_active;
     m_active = m_connected && m_worn;
+    if (prevActive != m_active) {
+        syncAnimTimer();
+    }
 
     double dt = 1.0 / 60.0;
     if (m_hasPoseClock) {

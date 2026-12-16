@@ -120,6 +120,8 @@ class Backend : public QObject {
     Q_PROPERTY(bool parallaxTileShadows READ parallaxTileShadows NOTIFY configChanged)
     Q_PROPERTY(bool parallaxFloatingGlass READ parallaxFloatingGlass NOTIFY configChanged)
     Q_PROPERTY(bool parallaxInvert READ parallaxInvert NOTIFY configChanged)
+    Q_PROPERTY(bool parallaxAnimate READ parallaxAnimate NOTIFY configChanged)
+    Q_PROPERTY(double parallaxAnimationSpeed READ parallaxAnimationSpeed NOTIFY configChanged)
 
     // ---- Profiles ----
     Q_PROPERTY(QVariantList profiles READ profiles NOTIFY profilesChanged)
@@ -232,6 +234,8 @@ public:
     bool parallaxTileShadows() const { return m_parallaxTileShadows; }
     bool parallaxFloatingGlass() const { return m_parallaxFloatingGlass; }
     bool parallaxInvert() const { return m_parallaxInvert; }
+    bool parallaxAnimate() const { return m_parallaxAnimate; }
+    double parallaxAnimationSpeed() const { return m_parallaxAnimationSpeed; }
 
     // Profiles getters
     QVariantList profiles() const { return m_profiles; }
@@ -383,6 +387,8 @@ private:
     bool m_parallaxTileShadows = true;
     bool m_parallaxFloatingGlass = false;
     bool m_parallaxInvert = false;
+    bool m_parallaxAnimate = true;
+    double m_parallaxAnimationSpeed = 0.5;
 
     // Profiles
     QVariantList m_profiles;

@@ -409,6 +409,8 @@ void Backend::parseConfigJson(const QByteArray &data) {
     m_parallaxTileShadows = px.value(QStringLiteral("tile_shadows")).toBool(true);
     m_parallaxFloatingGlass = px.value(QStringLiteral("floating_glass")).toBool(false);
     m_parallaxInvert = px.value(QStringLiteral("invert")).toBool(false);
+    m_parallaxAnimate = px.value(QStringLiteral("animate")).toBool(true);
+    m_parallaxAnimationSpeed = px.value(QStringLiteral("animation_speed")).toDouble(0.5);
 
     emit configChanged();
 }
@@ -465,6 +467,12 @@ void Backend::parseProfilesJson(const QByteArray &data) {
         if (p.value(QStringLiteral("parallax_enabled")).toBool(false)) {
             const QString st = p.value(QStringLiteral("parallax_style")).toString(QStringLiteral("wallpaper"));
             chips << QStringLiteral("3D Parallax (%1)").arg(st);
+        }
+        if (p.contains(QStringLiteral("omarchy_theme"))) {
+            const QString th = p.value(QStringLiteral("omarchy_theme")).toString();
+            if (!th.isEmpty()) {
+                chips << QStringLiteral("Theme: %1").arg(th);
+            }
         }
 
         item.insert(QStringLiteral("chips"), chips);
@@ -591,6 +599,8 @@ void Backend::setConfig(const QString &key, const QString &value) {
     else if (key == QStringLiteral("parallax.tile_shadows")) m_parallaxTileShadows = b;
     else if (key == QStringLiteral("parallax.floating_glass")) m_parallaxFloatingGlass = b;
     else if (key == QStringLiteral("parallax.invert")) m_parallaxInvert = b;
+    else if (key == QStringLiteral("parallax.animate")) m_parallaxAnimate = b;
+    else if (key == QStringLiteral("parallax.animation_speed")) m_parallaxAnimationSpeed = value.toDouble();
     emit configChanged();
 
     enqueueCommand({

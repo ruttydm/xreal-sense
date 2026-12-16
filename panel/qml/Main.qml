@@ -530,6 +530,42 @@ ApplicationWindow {
                             interactive: backend.parallaxEnabled
                             onToggled: function(v) { backend.setConfig("parallax.invert", v ? "true" : "false") }
                         }
+
+                        Rectangle { Layout.fillWidth: true; height: 1; color: backend.border; opacity: 0.6 }
+
+                        ToggleRow {
+                            label: "Animate background"
+                            description: "Subtle forward glide on Cyber Horizon, cosmic drift on Void Stars, floating dust on Wallpaper + Grid"
+                            checked: backend.parallaxAnimate
+                            interactive: backend.parallaxEnabled
+                            onToggled: function(v) { backend.setConfig("parallax.animate", v ? "true" : "false") }
+                        }
+
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            spacing: 6
+                            Text {
+                                text: "Animation Speed"
+                                color: backend.fg
+                                font.pixelSize: 13
+                                font.weight: Font.Medium
+                            }
+                            SegmentedBar {
+                                interactive: backend.parallaxEnabled && backend.parallaxAnimate
+                                value: {
+                                    var s = backend.parallaxAnimationSpeed
+                                    if (s <= 0.35) return "0.25"
+                                    if (s <= 0.75) return "0.5"
+                                    return "1.0"
+                                }
+                                options: [
+                                    { value: "0.25", label: "Calm" },
+                                    { value: "0.5", label: "Smooth" },
+                                    { value: "1.0", label: "Energetic" }
+                                ]
+                                onSelected: function(v) { backend.setConfig("parallax.animation_speed", v) }
+                            }
+                        }
                     }
 
                     // ---- Display & Screens Card (xreal) ----

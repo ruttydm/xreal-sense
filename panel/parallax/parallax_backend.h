@@ -20,6 +20,7 @@ class ParallaxBackend : public QObject {
     Q_PROPERTY(double offsetY READ offsetY NOTIFY poseChanged)
     Q_PROPERTY(double rollDeg READ rollDeg NOTIFY poseChanged)
     Q_PROPERTY(bool active READ active NOTIFY poseChanged)
+    Q_PROPERTY(double animPhase READ animPhase NOTIFY animChanged)
 
     // ---- Config properties (hot-reloaded from xreal-sense config.toml) ----
     Q_PROPERTY(QString style READ style NOTIFY configChanged)
@@ -27,6 +28,8 @@ class ParallaxBackend : public QObject {
     Q_PROPERTY(double strength READ strength NOTIFY configChanged)
     Q_PROPERTY(bool tileShadows READ tileShadows NOTIFY configChanged)
     Q_PROPERTY(bool invert READ invert NOTIFY configChanged)
+    Q_PROPERTY(bool animate READ animate NOTIFY configChanged)
+    Q_PROPERTY(double animationSpeed READ animationSpeed NOTIFY configChanged)
 
     // ---- Live wallpaper & Omarchy theme ----
     Q_PROPERTY(QUrl wallpaperUrl READ wallpaperUrl NOTIFY themeChanged)
@@ -50,12 +53,15 @@ public:
     double offsetY() const { return m_smoothY; }
     double rollDeg() const { return m_smoothRoll; }
     bool active() const { return m_active; }
+    double animPhase() const { return m_animPhase; }
 
     QString style() const { return m_style; }
     QString tracking() const { return m_tracking; }
     double strength() const { return m_strength; }
     bool tileShadows() const { return m_tileShadows; }
     bool invert() const { return m_invert; }
+    bool animate() const { return m_animate; }
+    double animationSpeed() const { return m_animationSpeed; }
 
     QUrl wallpaperUrl() const { return m_wallpaperUrl; }
     int wallpaperRev() const { return m_wallpaperRev; }
@@ -71,6 +77,7 @@ public:
 
 signals:
     void poseChanged();
+    void animChanged();
     void configChanged();
     void themeChanged();
     void windowsChanged();
@@ -88,6 +95,7 @@ private:
     void parseConfigJson(const QByteArray &data);
     void parseHyprSnapshot(const QByteArray &monData, const QByteArray &clientsData);
     void populatePreviewDemo();
+    void syncAnimTimer();
 
     bool m_previewMode = false;
     QString m_overrideStyle;
@@ -113,6 +121,11 @@ private:
     double m_strength = 1.0;
     bool m_tileShadows = true;
     bool m_invert = false;
+    bool m_animate = true;
+    double m_animationSpeed = 0.5;
+    double m_animPhase = 0.0;
+    QTimer m_animTimer;
+    QElapsedTimer m_animClock;
     QProcess m_cfgProc;
 
     // Theme & wallpaper
