@@ -41,3 +41,17 @@ laptop_on_command = ["xreal", "laptop", "on"]
 [actions.on_put_on]
 laptop_screen_off_if_auto = true
 laptop_off_command = ["xreal", "laptop", "off"]
+
+[idle]
+# Prevent Omarchy's idle screensaver/lock while the glasses are actively worn.
+# Respects manual Stay Awake and always releases on take-off, unplug, or daemon exit.
+inhibit_while_worn = true
+
+[audio]
+# Route audio to XREAL Bose speakers on put-on and back to laptop speakers on take-off/unplug.
+# Never overrides Bluetooth, AirPlay, wired headphones, or other external USB audio devices.
+follow_me = true
+switch_mic = false
+xreal_sink_match = "XREAL"
+laptop_sink = "audio_effect.j316-convolver"
+laptop_source = "omarchy_asahi_mic"

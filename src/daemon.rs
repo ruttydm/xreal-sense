@@ -9,7 +9,10 @@
 //!   take-off / put-on desktop actions.
 //! - On unplug, cleanly resets state without firing a false take-off lock, then returns to idle.
 
-use crate::actions::{run_put_on_actions, run_take_off_actions};
+use crate::actions::{
+    AudioManager, IdleManager, run_disconnect_cleanup, run_initial_worn_actions,
+    run_put_on_actions, run_take_off_actions,
+};
 use crate::config::AppConfig;
 use crate::discovery::{
     NetlinkWatcher, XrealLink, discover_links, is_xreal_usb_net_present,
@@ -37,6 +40,9 @@ pub async fn run_daemon(cfg: AppConfig) -> Result<(), String> {
 
     let (hub, mut ctrl_rx) = IpcHub::new(cfg.daemon.publish_hz);
     let (shut_tx, mut shut_rx) = watch::channel(false);
+    let idle = Arc::new(IdleManager::new(cfg.idle.clone()));
+    let audio = Arc::new(AudioManager::new(cfg.audio.clone()));
+    idle.cleanup_stale().await;
 
     let server_handle = tokio::spawn(serve_socket(listener, hub.clone(), shut_rx.clone()));
 
@@ -76,7 +82,8 @@ pub async fn run_daemon(cfg: AppConfig) -> Result<(), String> {
         if links.is_empty() {
             backoff_ms = 250;
             // If the USB interface exists but NetworkManager hasn't finished DHCP yet,
-            // wake on netlink OR a short fallback check; if completely unplugged, park purely on netlink.
+            // wake on netlink OR a short fallback check; if completely unplugged, release any
+            // lingering idle/audio ownership and park purely on netlink.
             if is_xreal_usb_net_present() {
                 tokio::select! {
                     _ = shut_rx.changed() => break,
@@ -84,6 +91,10 @@ pub async fn run_daemon(cfg: AppConfig) -> Result<(), String> {
                     _ = tokio::time::sleep(Duration::from_millis(400)) => {}
                 }
             } else {
+                let cleaned = run_disconnect_cleanup(&idle, &audio).await;
+                if !cleaned.is_empty() {
+                    eprintln!("xreal-sense: unplug cleanup executed: {}", cleaned.join(", "));
+                }
                 tokio::select! {
                     _ = shut_rx.changed() => break,
                     _ = netlink.wait_event() => {}
@@ -133,7 +144,17 @@ pub async fn run_daemon(cfg: AppConfig) -> Result<(), String> {
             link.port
         );
 
-        run_connected_session(&cfg, &link, stream, &hub, &mut ctrl_rx, &mut shut_rx).await;
+        run_connected_session(
+            &cfg,
+            &link,
+            stream,
+            &hub,
+            &idle,
+            &audio,
+            &mut ctrl_rx,
+            &mut shut_rx,
+        )
+        .await;
 
         eprintln!("xreal-sense: disconnected from {}", link.interface);
         hub.set_state(StateMessage::disconnected(), true);
@@ -145,6 +166,15 @@ pub async fn run_daemon(cfg: AppConfig) -> Result<(), String> {
             Some(link.interface),
         ));
 
+        // On real physical unplug, release idle inhibit & restore laptop speakers immediately.
+        // On a transient TCP hiccup while USB is still attached, avoid momentarily bouncing audio.
+        if !is_xreal_usb_net_present() {
+            let cleaned = run_disconnect_cleanup(&idle, &audio).await;
+            if !cleaned.is_empty() {
+                eprintln!("xreal-sense: unplug cleanup executed: {}", cleaned.join(", "));
+            }
+        }
+
         // Brief pause before probing again so an intentional unplug settles cleanly.
         tokio::select! {
             _ = shut_rx.changed() => break,
@@ -152,6 +182,9 @@ pub async fn run_daemon(cfg: AppConfig) -> Result<(), String> {
         }
     }
 
+    if idle.release().await {
+        eprintln!("xreal-sense: released idle inhibit on shutdown");
+    }
     let _ = shut_tx.send(true);
     let _ = server_handle.await;
     eprintln!("xreal-sense: shutdown complete");
@@ -176,6 +209,8 @@ async fn run_connected_session(
     link: &XrealLink,
     mut stream: TcpStream,
     hub: &Arc<IpcHub>,
+    idle: &Arc<IdleManager>,
+    audio: &Arc<AudioManager>,
     ctrl_rx: &mut mpsc::UnboundedReceiver<DaemonControl>,
     shut_rx: &mut watch::Receiver<bool>,
 ) {
@@ -322,7 +357,7 @@ async fn run_connected_session(
                         now_ms,
                     ) {
                         state_dirty_event = true;
-                        handle_worn_transition(cfg, hub, transition);
+                        handle_worn_transition(cfg, hub, idle, audio, transition);
                     }
 
                     latest_pose = Some(PoseSnapshot::from_fused(fused, latest_mag));
@@ -356,7 +391,13 @@ async fn run_connected_session(
     }
 }
 
-fn handle_worn_transition(cfg: &AppConfig, hub: &Arc<IpcHub>, transition: WornTransition) {
+fn handle_worn_transition(
+    cfg: &AppConfig,
+    hub: &Arc<IpcHub>,
+    idle: &Arc<IdleManager>,
+    audio: &Arc<AudioManager>,
+    transition: WornTransition,
+) {
     let (prev, next, label) = match transition {
         WornTransition::InitialWorn => (WornState::Unknown, WornState::Worn, "initial_worn"),
         WornTransition::InitialNotWorn => {
@@ -379,8 +420,10 @@ fn handle_worn_transition(cfg: &AppConfig, hub: &Arc<IpcHub>, transition: WornTr
         WornTransition::TakenOff => {
             let take_off_cfg = cfg.actions.on_take_off.clone();
             let hub_clone = hub.clone();
+            let idle_clone = idle.clone();
+            let audio_clone = audio.clone();
             tokio::spawn(async move {
-                let ran = run_take_off_actions(&take_off_cfg).await;
+                let ran = run_take_off_actions(&take_off_cfg, &idle_clone, &audio_clone).await;
                 if !ran.is_empty() {
                     eprintln!("xreal-sense: take-off actions executed: {}", ran.join(", "));
                     hub_clone.emit_event(EventMessage::new(
@@ -396,8 +439,10 @@ fn handle_worn_transition(cfg: &AppConfig, hub: &Arc<IpcHub>, transition: WornTr
         WornTransition::PutOn => {
             let put_on_cfg = cfg.actions.on_put_on.clone();
             let hub_clone = hub.clone();
+            let idle_clone = idle.clone();
+            let audio_clone = audio.clone();
             tokio::spawn(async move {
-                let ran = run_put_on_actions(&put_on_cfg).await;
+                let ran = run_put_on_actions(&put_on_cfg, &idle_clone, &audio_clone).await;
                 if !ran.is_empty() {
                     eprintln!("xreal-sense: put-on actions executed: {}", ran.join(", "));
                     hub_clone.emit_event(EventMessage::new(
@@ -410,7 +455,28 @@ fn handle_worn_transition(cfg: &AppConfig, hub: &Arc<IpcHub>, transition: WornTr
                 }
             });
         }
-        WornTransition::InitialWorn | WornTransition::InitialNotWorn => {}
+        WornTransition::InitialWorn => {
+            let hub_clone = hub.clone();
+            let idle_clone = idle.clone();
+            let audio_clone = audio.clone();
+            tokio::spawn(async move {
+                let ran = run_initial_worn_actions(&idle_clone, &audio_clone).await;
+                if !ran.is_empty() {
+                    eprintln!(
+                        "xreal-sense: initial-worn actions executed: {}",
+                        ran.join(", ")
+                    );
+                    hub_clone.emit_event(EventMessage::new(
+                        "actions_executed",
+                        true,
+                        Some(WornState::Worn),
+                        None,
+                        Some(ran.join(",")),
+                    ));
+                }
+            });
+        }
+        WornTransition::InitialNotWorn => {}
     }
 }
 
@@ -502,8 +568,12 @@ mod tests {
         cfg.actions.on_take_off.pause_media = false;
         cfg.actions.on_take_off.laptop_screen_on = false;
         cfg.actions.on_put_on.laptop_screen_off_if_auto = false;
+        cfg.idle.inhibit_while_worn = false;
+        cfg.audio.follow_me = false;
 
         let (hub, mut ctrl_rx) = IpcHub::new(60.0);
+        let idle = Arc::new(IdleManager::new(cfg.idle.clone()));
+        let audio = Arc::new(AudioManager::new(cfg.audio.clone()));
         let (shut_tx, mut shut_rx) = watch::channel(false);
         let server_task = tokio::spawn(serve_socket(listener, hub.clone(), shut_rx.clone()));
 
@@ -527,8 +597,17 @@ mod tests {
         let stream = TcpStream::connect(tcp_addr).await.unwrap();
         let session_hub = hub.clone();
         let session_task = tokio::spawn(async move {
-            run_connected_session(&cfg, &link, stream, &session_hub, &mut ctrl_rx, &mut shut_rx)
-                .await;
+            run_connected_session(
+                &cfg,
+                &link,
+                stream,
+                &session_hub,
+                &idle,
+                &audio,
+                &mut ctrl_rx,
+                &mut shut_rx,
+            )
+            .await;
         });
 
         let mut reader = BufReader::new(cr);

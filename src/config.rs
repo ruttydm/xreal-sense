@@ -14,6 +14,8 @@ pub struct AppConfig {
     pub fusion: FusionSettings,
     pub worn: WornConfig,
     pub actions: ActionsConfig,
+    pub idle: IdleConfig,
+    pub audio: AudioConfig,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -161,6 +163,50 @@ impl Default for PutOnActions {
     }
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct IdleConfig {
+    /// Prevent Omarchy's idle screensaver/lock while the glasses are actively worn.
+    /// Always releases on take-off, unplug, or daemon exit, and respects manual Stay Awake.
+    pub inhibit_while_worn: bool,
+}
+
+impl Default for IdleConfig {
+    fn default() -> Self {
+        Self {
+            inhibit_while_worn: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AudioConfig {
+    /// Automatically route audio to XREAL speakers on put-on and back to laptop speakers
+    /// on take-off/unplug. Never overrides Bluetooth, AirPlay, wired headphones, or external USB DACs.
+    pub follow_me: bool,
+    /// Also route default microphone input to the glasses when worn (default: false, keep laptop mic).
+    pub switch_mic: bool,
+    /// Case-insensitive substring matching the glasses' PipeWire sink/source name.
+    pub xreal_sink_match: String,
+    /// Fallback internal laptop speaker sink name when restoring on take-off/unplug.
+    pub laptop_sink: String,
+    /// Fallback internal laptop mic source name when `switch_mic = true`.
+    pub laptop_source: String,
+}
+
+impl Default for AudioConfig {
+    fn default() -> Self {
+        Self {
+            follow_me: true,
+            switch_mic: false,
+            xreal_sink_match: "XREAL".to_string(),
+            laptop_sink: "audio_effect.j316-convolver".to_string(),
+            laptop_source: "omarchy_asahi_mic".to_string(),
+        }
+    }
+}
+
 impl AppConfig {
     pub fn default_config_path() -> PathBuf {
         if let Ok(xdg) = env::var("XDG_CONFIG_HOME") {
@@ -230,5 +276,8 @@ lock_screen = false
         assert!(cfg.actions.on_take_off.pause_media);
         assert!(cfg.actions.on_take_off.laptop_screen_on);
         assert!(cfg.actions.on_put_on.laptop_screen_off_if_auto);
+        assert!(cfg.idle.inhibit_while_worn);
+        assert!(cfg.audio.follow_me);
+        assert!(!cfg.audio.switch_mic);
     }
 }

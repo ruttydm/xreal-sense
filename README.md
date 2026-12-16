@@ -8,7 +8,9 @@ Built and verified on a MacBook Pro M1 running Asahi Linux (`aarch64`) with **Om
 - **0% CPU when unplugged:** parks on Linux `NETLINK_ROUTE` (`RTMGRP_LINK | RTMGRP_IPV4_IFADDR`) with no polling loop (~2–4 MB RSS, ~2.7% CPU while actively fusing 1,000 Hz IMU + 400 Hz Mag).
 - **6-DOF Madgwick orientation + online gyro bias tracking (ZUPT):** publishes quaternion (`[w, x, y, z]`), gravity-referenced `yaw / pitch / roll`, recenterable `relative_deg`, and raw gyro / accel / magnetometer / die temperature.
 - **Motion-based worn detection with asymmetric hysteresis:** distinguishes sitting dead still on a desk/armchair from calmly wearing the glasses (even reclined) using 50 ms bucket-averaged angular velocity RMS + integrated angular excursion.
-- **Configurable desktop actions:** on take-off, pauses media (`playerctl`, falling back to MPRIS2 over `busctl --user`), turns the laptop display back on (`xreal laptop on`), and locks the session (`omarchy system lock`); on put-on, turns the laptop display back off when `xreal` auto mode is enabled (and not mirroring).
+- **Configurable desktop actions:**
+  - **Take-off:** pauses media (`playerctl`, falling back to MPRIS2 over `busctl --user`), routes audio back to laptop speakers (if still on XREAL), releases idle inhibit, turns the laptop display back on (`xreal laptop on`), and locks the session (`omarchy system lock`).
+  - **Put-on / Worn:** acquires **Smart Idle Inhibit** (`omarchy toggle idle stay-awake`, respecting manual Stay Awake and crash-safe via `$XDG_RUNTIME_DIR/xreal-sense.idle-owned`), routes audio to the XREAL Bose speakers via PipeWire (**Audio Follow-Me**, never overriding Bluetooth, AirPlay, wired headphones, or other external USB DACs), and turns the laptop display back off when `xreal` auto mode is enabled (and not mirroring).
 - **Future-ready NDJSON Unix socket (`$XDG_RUNTIME_DIR/xreal-sense.sock`):** versioned JSON-lines stream with per-client rate/topic subscriptions and `recenter` / `recalibrate` commands — designed so look-to-focus, head gestures, OpenTrack bridges, and bar widgets drop right in.
 
 ---
@@ -180,6 +182,8 @@ Key options:
 - `[worn]`: `enabled`, `off_delay_secs` (`5.0`), `upside_down_off_delay_secs` (`2.5`), `on_delay_secs` (`0.6`), `still_gyro_rms` (`0.0022`), `move_gyro_rms` (`0.030`).
 - `[actions.on_take_off]`: `pause_media`, `laptop_screen_on`, `lock_screen`, plus custom `lock_command` / `laptop_on_command`.
 - `[actions.on_put_on]`: `laptop_screen_off_if_auto` (respects `~/.local/state/xreal/auto` and mirror mode).
+- `[idle]`: `inhibit_while_worn` (`true`) — toggles Omarchy Stay Awake while worn; always releases on take-off, unplug, or daemon exit.
+- `[audio]`: `follow_me` (`true`), `switch_mic` (`false`), `xreal_sink_match` (`"XREAL"`), `laptop_sink` (`"audio_effect.j316-convolver"`).
 
 ## Optional Read-Only HID Udev Rule
 
