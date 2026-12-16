@@ -288,6 +288,9 @@ pub async fn apply_profile(
                 .await;
             applied.push(format!("omarchy_theme={theme}"));
         }
+        if !theme.is_empty() {
+            sync_appearance_auto_hold(theme);
+        }
     }
 
     // 3. `xreal-sense` config updates (saved atomically; caller sends `reload_config` to daemon).
@@ -360,20 +363,80 @@ pub async fn apply_profile(
     Ok(applied)
 }
 
-fn read_current_omarchy_theme() -> Option<String> {
-    let state_dir = env::var("XDG_STATE_HOME")
+fn omarchy_state_dir() -> PathBuf {
+    env::var("XDG_STATE_HOME")
         .ok()
         .filter(|s| !s.is_empty())
         .map(PathBuf::from)
         .unwrap_or_else(|| {
             let home = env::var("HOME").unwrap_or_else(|_| ".".to_string());
             PathBuf::from(home).join(".local").join("state")
-        });
-    let path = state_dir.join("omarchy").join("current").join("theme.name");
+        })
+        .join("omarchy")
+}
+
+fn read_current_omarchy_theme() -> Option<String> {
+    let path = omarchy_state_dir().join("current").join("theme.name");
     fs::read_to_string(path)
         .ok()
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
+}
+
+/// Coordinate with `omarchy-appearance-auto` so a custom profile theme (like `xreal-holo`)
+/// isn't reverted 2 minutes later by the sunrise/sunset timer, and switching back to a
+/// normal sun-scheduled theme (`gruvbox` / `canopy`) cleanly releases the hold.
+fn sync_appearance_auto_hold(theme: &str) {
+    let apply_path = omarchy_state_dir().join("appearance-auto.json");
+    if !apply_path.exists() {
+        return;
+    }
+
+    let cfg_path = env::var("XDG_CONFIG_HOME")
+        .ok()
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            let home = env::var("HOME").unwrap_or_else(|_| ".".to_string());
+            PathBuf::from(home).join(".config")
+        })
+        .join("omarchy")
+        .join("appearance-auto.json");
+
+    let mut is_sun_theme = false;
+    if let Ok(raw) = fs::read_to_string(&cfg_path) {
+        if let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw) {
+            let light = v.get("light_theme").and_then(|x| x.as_str()).unwrap_or("");
+            let dark = v.get("dark_theme").and_then(|x| x.as_str()).unwrap_or("");
+            is_sun_theme = theme == light || theme == dark;
+        }
+    }
+
+    let mut state = fs::read_to_string(&apply_path)
+        .ok()
+        .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
+        .filter(|v| v.is_object())
+        .unwrap_or_else(|| serde_json::json!({}));
+
+    if let Some(obj) = state.as_object_mut() {
+        obj.insert("last_applied".into(), serde_json::json!(theme));
+        if is_sun_theme {
+            obj.insert("hold_theme".into(), serde_json::json!(""));
+            obj.insert("hold_until".into(), serde_json::json!(""));
+        } else {
+            obj.insert("hold_theme".into(), serde_json::json!(theme));
+            obj.insert(
+                "hold_until".into(),
+                serde_json::json!("2099-01-01T00:00:00Z"),
+            );
+        }
+        if let Ok(body) = serde_json::to_string(&state) {
+            let tmp = apply_path.with_extension("json.tmp");
+            if fs::write(&tmp, body).is_ok() {
+                let _ = fs::rename(&tmp, &apply_path);
+            }
+        }
+    }
 }
 
 async fn read_xreal_display_prefs() -> (Option<String>, Option<String>, Option<bool>) {
