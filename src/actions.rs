@@ -27,9 +27,13 @@ pub struct IdleManager {
 
 impl IdleManager {
     pub fn new(cfg: IdleConfig) -> Self {
+        Self::with_marker_path(cfg, default_idle_marker_path())
+    }
+
+    pub fn with_marker_path(cfg: IdleConfig, marker_path: PathBuf) -> Self {
         Self {
             cfg,
-            marker_path: default_idle_marker_path(),
+            marker_path,
             owned: Mutex::new(false),
         }
     }
@@ -84,6 +88,9 @@ impl IdleManager {
     /// Release Stay Awake if (and only if) `xreal-sense` acquired it.
     /// Returns `true` if idle was restored.
     pub async fn release(&self) -> bool {
+        if !self.cfg.inhibit_while_worn {
+            return false;
+        }
         let was_owned = {
             let mut guard = self.owned.lock().unwrap();
             let prev = *guard;

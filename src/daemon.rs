@@ -572,7 +572,10 @@ mod tests {
         cfg.audio.follow_me = false;
 
         let (hub, mut ctrl_rx) = IpcHub::new(60.0);
-        let idle = Arc::new(IdleManager::new(cfg.idle.clone()));
+        let idle = Arc::new(IdleManager::with_marker_path(
+            cfg.idle.clone(),
+            std::env::temp_dir().join(format!("xreal-sense-e2e-{}.idle", std::process::id())),
+        ));
         let audio = Arc::new(AudioManager::new(cfg.audio.clone()));
         let (shut_tx, mut shut_rx) = watch::channel(false);
         let server_task = tokio::spawn(serve_socket(listener, hub.clone(), shut_rx.clone()));
