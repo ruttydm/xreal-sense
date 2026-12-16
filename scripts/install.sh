@@ -24,6 +24,10 @@ if command -v cmake >/dev/null 2>&1 && [[ -f "$REPO_ROOT/panel/CMakeLists.txt" ]
   install -m 0755 "$REPO_ROOT/panel/build/xreal-panel" "$BIN_DIR/xreal-panel"
   install -m 0644 "$REPO_ROOT/panel/xreal-panel.desktop" "$APP_DIR/xreal-panel.desktop"
   echo "Installed XREAL Control Panel to $BIN_DIR/xreal-panel"
+  if [[ -f "$REPO_ROOT/panel/build/xreal-parallax" ]]; then
+    install -m 0755 "$REPO_ROOT/panel/build/xreal-parallax" "$BIN_DIR/xreal-parallax"
+    echo "Installed XREAL 3D Parallax layer to $BIN_DIR/xreal-parallax"
+  fi
 fi
 
 systemctl --user daemon-reload
