@@ -1,0 +1,40 @@
+# XREAL Holo — Pure-black Micro-OLED AR theme for XREAL 1S / One series glasses.
+#
+# On Sony Micro-OLED birdbath optics with Electrochromic Dimming set to Clear,
+# pure #000000 emits 0 nits and becomes optically transparent glass — letting
+# crisp anti-halation text (#d8e6e2), hairline cyan frames (#55ead4), and
+# animated 3D parallax grids float cleanly over the physical room.
+
+mode = "dark"
+
+accent = "#55ead4"
+selection = "#102d2c"
+muted = "#5e7a76"
+
+background = "#000000"
+dark_background = "#000000"
+darker_background = "#000000"
+lighter_background = "#081113"
+
+foreground = "#d8e6e2"
+dark_foreground = "#6f8d88"
+light_foreground = "#e6f2ef"
+bright_foreground = "#f2faf8"
+
+hyprland_active_border = "rgba(55ead4dd) rgba(3fc2e077) 45deg"
+
+red = "#ea546c"
+yellow = "#f2b84b"
+orange = "#ee8c45"
+green = "#4fd9a8"
+cyan = "#55ead4"
+blue = "#4ec4e8"
+magenta = "#c97be8"
+brown = "#7d5a44"
+
+bright_red = "#ff758a"
+bright_yellow = "#ffd073"
+bright_green = "#7ef2c8"
+bright_cyan = "#8ff7e8"
+bright_blue = "#7dd9f5"
+bright_magenta = "#dfa3f5"

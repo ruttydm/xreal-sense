@@ -450,7 +450,8 @@ Explored on Hyprland `0.57.2` (`/usr/include/hyprland/src` + `LayerShellQt 6.8.3
 | Bar `KeyboardPanel` + standalone Qt6 `xreal-panel` Control Panel | **✅ Implemented** | Yes (allowlisted) | Medium | Very High |
 | Laptop keyboard brightness keys (`F1/F2`) → XREAL + Omarchy OSD | **✅ Implemented** | Yes (allowlisted) | Low | Very High |
 | True Tone white-point sync (`in_colortemp_input` + `hyprsunset`) | *Skipped (using Omarchy Nightlight)* | No | Low | — |
-| Hyprland 3D Parallax Desktop (`xreal-parallax` + Floating Tile Shadows) | **Next Up (Designing)** | No | Medium | Very High / Cool |
+| Hyprland 3D Parallax Desktop (`xreal-parallax` + Animations + Floating Tile Shadows) | **✅ Implemented** | No | Medium | Very High / Cool |
+| True Floating Hologram Mode (`xreal-holo` `#000000` Omarchy theme + `Holo` profile) | **✅ Implemented** | Optional (Clear tint) | Low | High / Cool |
 | Binocular Stereoscopic Hyprland C++ Plugin (`Full-SBS 3840×1080`) | Future Experiment | Yes (3D SBS) | High | Experimental / Wow |
 | Reality Peek in Follow mode *(Anchor mode already has built-in Auto Transparency)* | Suggestion | Yes (allowlisted) | Low | Medium |
 | Self-calibrating Look-to-Focus + MAGIC gaze-warp (21:9 Anchor) | Suggestion | No | Medium | Very High |
@@ -458,7 +459,6 @@ Explored on Hyprland `0.57.2` (`/usr/include/hyprland/src` + `LayerShellQt 6.8.3
 | `xreal-cinema` 3D SBS / VR180 `mpv` + WebSocket 3D WebGL holograms | Suggestion | Optional (SBS) | Low–Med | High / Fun |
 | Stereoscopic 3D emulators (Azahar 3DS, Dolphin, PPSSPP) + OpenTrack | Suggestion | Optional (SBS) | Low | Niche / Fun |
 | Lid-angle clamshell / headless cyberdeck (`aop-sensors-las`) | Suggestion | No | Low | High |
-| True Floating Hologram Mode (`#000000` Holo theme + `Clear` tint) | Suggestion | Optional (tint) | Low | High / Cool |
 | "Jack Out" dead-man's switch (`ssh-add -D`, clipboard clear, lock) | Suggestion | No | Very Low | High |
 | Kiroshi scanner (optic zoom + glance-up tactical telemetry HUD) | Suggestion | No | Medium | High |
 | Head-nudged Hyprland scrolling tape (120 Hz 16:10) | Suggestion | No | Medium | High |
