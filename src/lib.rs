@@ -1,6 +1,9 @@
 pub mod actions;
 pub mod config;
+pub mod daemon;
 pub mod discovery;
 pub mod fusion;
+pub mod ipc;
+pub mod probe;
 pub mod protocol;
 pub mod worn;
