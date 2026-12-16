@@ -229,7 +229,11 @@ async fn run_connected_session(
         Some(format!("{}:{} ({})", link.peer_ip, link.port, link.interface)),
     ));
 
-    let mut buf = [0u8; 4096];
+    let mut buf = [0u8; 8192];
+    let mut last_rx = Instant::now();
+    let mut watchdog = tokio::time::interval(Duration::from_secs(1));
+    watchdog.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+
     loop {
         // Handle any pending IPC control commands (recenter / recalibrate).
         while let Ok(cmd) = ctrl_rx.try_recv() {
@@ -257,30 +261,35 @@ async fn run_connected_session(
             }
         }
 
-        let read_res = tokio::select! {
+        let n = tokio::select! {
+            biased;
+            res = stream.read(&mut buf) => match res {
+                Ok(0) => break, // clean EOF
+                Ok(n) => {
+                    last_rx = Instant::now();
+                    n
+                }
+                Err(e) => {
+                    eprintln!("xreal-sense: TCP read error on {}: {e}", link.interface);
+                    break;
+                }
+            },
+            _ = watchdog.tick() => {
+                if last_rx.elapsed() >= read_timeout {
+                    eprintln!(
+                        "xreal-sense: stream stalled for {:.1}s on {}, reconnecting",
+                        read_timeout.as_secs_f64(),
+                        link.interface
+                    );
+                    break;
+                }
+                continue;
+            }
             _ = shut_rx.changed() => {
                 if *shut_rx.borrow() {
                     return;
                 }
                 continue;
-            }
-            res = timeout(read_timeout, stream.read(&mut buf)) => res,
-        };
-
-        let n = match read_res {
-            Ok(Ok(0)) => break, // clean EOF
-            Ok(Ok(n)) => n,
-            Ok(Err(e)) => {
-                eprintln!("xreal-sense: TCP read error on {}: {e}", link.interface);
-                break;
-            }
-            Err(_) => {
-                eprintln!(
-                    "xreal-sense: stream stalled for {:.1}s on {}, reconnecting",
-                    read_timeout.as_secs_f64(),
-                    link.interface
-                );
-                break;
             }
         };
 

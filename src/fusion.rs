@@ -201,11 +201,13 @@ pub struct SensorFusion {
     mount_rot: Quat,
     last_time_ns: Option<u64>,
 
-    // Online stationary gyro bias tracker (ZUPT)
+    // Online stationary gyro bias tracker (ZUPT) with O(1) rolling sums
     gyro_bias: [f64; 3],
     cal_samples_collected: usize,
     calibrated: bool,
     zupt_window: VecDeque<[f64; 3]>,
+    zupt_sum: [f64; 3],
+    zupt_sq_sum: f64,
 }
 
 impl SensorFusion {
@@ -226,6 +228,8 @@ impl SensorFusion {
             cal_samples_collected: 0,
             calibrated: false,
             zupt_window: VecDeque::with_capacity(128),
+            zupt_sum: [0.0; 3],
+            zupt_sq_sum: 0.0,
         }
     }
 
@@ -240,6 +244,8 @@ impl SensorFusion {
         self.cal_samples_collected = 0;
         self.calibrated = false;
         self.zupt_window.clear();
+        self.zupt_sum = [0.0; 3];
+        self.zupt_sq_sum = 0.0;
     }
 
     pub fn is_calibrated(&self) -> bool {
@@ -322,39 +328,38 @@ impl SensorFusion {
     fn update_zupt_bias(&mut self, g: [f64; 3]) {
         const WIN: usize = 100; // ~100ms at 1000 Hz
         if self.zupt_window.len() >= WIN {
-            self.zupt_window.pop_front();
+            if let Some(old) = self.zupt_window.pop_front() {
+                self.zupt_sum[0] -= old[0];
+                self.zupt_sum[1] -= old[1];
+                self.zupt_sum[2] -= old[2];
+                self.zupt_sq_sum -= old[0] * old[0] + old[1] * old[1] + old[2] * old[2];
+            }
         }
         self.zupt_window.push_back(g);
+        self.zupt_sum[0] += g[0];
+        self.zupt_sum[1] += g[1];
+        self.zupt_sum[2] += g[2];
+        self.zupt_sq_sum += g[0] * g[0] + g[1] * g[1] + g[2] * g[2];
 
         if self.zupt_window.len() < WIN {
             return;
         }
 
         let n = self.zupt_window.len() as f64;
-        let mut mean = [0.0; 3];
-        for s in &self.zupt_window {
-            mean[0] += s[0];
-            mean[1] += s[1];
-            mean[2] += s[2];
-        }
-        mean[0] /= n;
-        mean[1] /= n;
-        mean[2] /= n;
+        let mean = [
+            self.zupt_sum[0] / n,
+            self.zupt_sum[1] / n,
+            self.zupt_sum[2] / n,
+        ];
 
         // Guard against constant-speed rotation masquerading as stillness: physical MEMS bias is small (<0.15 rad/s).
-        let mean_mag = (mean[0] * mean[0] + mean[1] * mean[1] + mean[2] * mean[2]).sqrt();
-        if mean_mag > 0.15 {
+        let mean_sq = mean[0] * mean[0] + mean[1] * mean[1] + mean[2] * mean[2];
+        if mean_sq > 0.15 * 0.15 {
             return;
         }
 
-        let mut var_sum = 0.0;
-        for s in &self.zupt_window {
-            let dx = s[0] - mean[0];
-            let dy = s[1] - mean[1];
-            let dz = s[2] - mean[2];
-            var_sum += dx * dx + dy * dy + dz * dz;
-        }
-        let rms_dev = (var_sum / n).sqrt();
+        let var = (self.zupt_sq_sum / n - mean_sq).max(0.0);
+        let rms_dev = var.sqrt();
 
         if rms_dev < self.cfg.zupt_std_threshold {
             let alpha = if !self.calibrated {
