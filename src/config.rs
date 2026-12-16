@@ -105,11 +105,13 @@ impl Default for WornConfig {
             upside_down_off_delay_secs: 2.5,
             on_delay_secs: 0.6,
             initial_decide_secs: 1.5,
-            still_gyro_rms: 0.008,
-            move_gyro_rms: 0.045,
-            still_accel_std: 0.06,
-            still_angle_excursion_deg: 0.20,
-            move_angle_excursion_deg: 1.5,
+            // Calibrated on live XREAL 1S: resting 50ms-averaged gyro RMS = 0.00035..0.00085 rad/s,
+            // calmly worn in reclined chair = ~0.007..0.017 rad/s.
+            still_gyro_rms: 0.0022,
+            move_gyro_rms: 0.030,
+            still_accel_std: 0.045,
+            still_angle_excursion_deg: 0.18,
+            move_angle_excursion_deg: 1.2,
         }
     }
 }

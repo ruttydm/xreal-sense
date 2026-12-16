@@ -445,7 +445,7 @@ mod tests {
 
             // 0.6s dead still -> settles InitialNotWorn (initial_decide_secs = 0.3)
             for _ in 0..600 {
-                batch.extend_from_slice(&make_imu_frame(ts, [0.001, -0.001, 0.0], [0.0, 9.81, 0.0]));
+                batch.extend_from_slice(&make_imu_frame(ts, [0.001, -0.001, 0.0], [0.0, -9.81, 0.0]));
                 ts += 1_000_000;
                 if batch.len() >= REPORT_FRAME_LEN * 50 {
                     sock.write_all(&batch).await.unwrap();
@@ -454,7 +454,7 @@ mod tests {
             }
             // 0.5s pickup -> PutOn (on_delay_secs = 0.2)
             for _ in 0..500 {
-                batch.extend_from_slice(&make_imu_frame(ts, [0.05, 0.30, 0.0], [0.0, 9.81, 0.0]));
+                batch.extend_from_slice(&make_imu_frame(ts, [0.05, -0.30, 0.0], [0.0, -9.81, 0.0]));
                 ts += 1_000_000;
                 if batch.len() >= REPORT_FRAME_LEN * 50 {
                     sock.write_all(&batch).await.unwrap();
@@ -463,7 +463,7 @@ mod tests {
             }
             // 1.5s dead still -> clears 1.0s sliding window + crosses 0.3s off_delay_secs -> TakenOff
             for _ in 0..1500 {
-                batch.extend_from_slice(&make_imu_frame(ts, [0.0, 0.0, 0.0], [0.0, 9.81, 0.0]));
+                batch.extend_from_slice(&make_imu_frame(ts, [0.0, 0.0, 0.0], [0.0, -9.81, 0.0]));
                 ts += 1_000_000;
                 if batch.len() >= REPORT_FRAME_LEN * 50 {
                     sock.write_all(&batch).await.unwrap();

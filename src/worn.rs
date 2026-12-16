@@ -42,7 +42,10 @@ pub enum WornTransition {
 
 #[derive(Debug, Clone, Copy, Serialize)]
 pub struct MotionMetrics {
+    /// 50ms bucket-averaged 3D gyro RMS (rad/s, suppresses 1kHz MEMS white noise ~7x).
     pub gyro_rms: f64,
+    /// Unfiltered 1kHz 3D gyro RMS (rad/s) for diagnostics.
+    pub raw_gyro_rms: f64,
     pub accel_std: f64,
     pub angle_excursion_deg: f64,
     pub still_secs: f64,
@@ -219,8 +222,40 @@ impl WornDetector {
         }
 
         let n = total_count as f64;
-        // 3D angular speed RMS (rad/s)
-        let gyro_rms = (gyro_sq_sum / n).sqrt();
+        // Unfiltered 1kHz 3D angular speed RMS (rad/s)
+        let raw_gyro_rms = (gyro_sq_sum / n).sqrt();
+
+        // 50ms bucket-averaged 3D gyro RMS (mean-removed across window to ignore residual bias).
+        // Cuts uncorrelated 1kHz MEMS white noise ~7x (from ~0.0023 to ~0.0005 rad/s on a desk)
+        // while keeping 0.1–10 Hz human head micro-motion intact.
+        let mean_rate = [
+            net_angle[0] / window_dt,
+            net_angle[1] / window_dt,
+            net_angle[2] / window_dt,
+        ];
+        let mut lp_sq_sum = 0.0;
+        let mut valid_buckets = 0u32;
+        for b in &self.buckets {
+            if b.dt_sum > 1e-6 {
+                let rx = b.angle_vec[0] / b.dt_sum - mean_rate[0];
+                let ry = b.angle_vec[1] / b.dt_sum - mean_rate[1];
+                let rz = b.angle_vec[2] / b.dt_sum - mean_rate[2];
+                lp_sq_sum += rx * rx + ry * ry + rz * rz;
+                valid_buckets += 1;
+            }
+        }
+        let lp_fluct_rms = if valid_buckets > 0 {
+            (lp_sq_sum / valid_buckets as f64).sqrt()
+        } else {
+            raw_gyro_rms
+        };
+        // Include steady angular velocity magnitude (mean_rate) when it exceeds small bias jitter
+        // so smooth constant-speed turns still register strongly in `gyro_rms`.
+        let mean_rate_mag = (mean_rate[0] * mean_rate[0]
+            + mean_rate[1] * mean_rate[1]
+            + mean_rate[2] * mean_rate[2])
+            .sqrt();
+        let gyro_rms = lp_fluct_rms.max(mean_rate_mag);
 
         // Net integrated rotation angle normalized to a 1-second equivalent rate (deg/s)
         let angle_rad = (net_angle[0] * net_angle[0]
@@ -235,7 +270,7 @@ impl WornDetector {
         let accel_var = (accel_sq_sum / n - mean_a_sq).max(0.0);
         let accel_std = accel_var.sqrt();
 
-        // Check if resting clearly upside down (gravity flipped: mean_a[1] < -0.5g)
+        // In head frame (+Y = Up), upright has mean_a[1] ≈ +9.8; clearly upside down has mean_a[1] < -0.5g.
         let accel_mag = mean_a_sq.sqrt();
         let upside_down = accel_mag > 5.0 && mean_a[1] < -0.5 * accel_mag;
 
@@ -246,8 +281,8 @@ impl WornDetector {
         // Put-on requires real angular displacement (filters out desk typing / table bumps)
         let is_pickup_moving = (gyro_rms >= self.cfg.move_gyro_rms
             && angle_excursion_deg >= self.cfg.move_angle_excursion_deg)
-            || (gyro_rms >= self.cfg.still_gyro_rms * 2.5
-                && angle_excursion_deg >= self.cfg.still_angle_excursion_deg * 3.0);
+            || (gyro_rms >= self.cfg.still_gyro_rms * 3.0
+                && angle_excursion_deg >= 0.45);
 
         if is_dead_still {
             self.still_secs += step_dt;
@@ -267,6 +302,7 @@ impl WornDetector {
         self.source = WornSource::Motion;
         self.last_metrics = Some(MotionMetrics {
             gyro_rms,
+            raw_gyro_rms,
             accel_std,
             angle_excursion_deg,
             still_secs: self.still_secs,

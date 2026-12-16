@@ -1,13 +1,17 @@
 //! 6-DOF Madgwick AHRS sensor fusion, online stationary gyro-bias estimation (ZUPT),
 //! quaternion math, and Euler angle conversion for XREAL 1S / One series IMUs.
 //!
-//! Coordinate convention (matching `0xcaff/xr-tools` `ReportMessage`):
-//! - Sensor frame (wearer perspective): `+X` = Left, `+Y` = Up, `+Z` = Back (right-handed)
-//! - World frame: `+Y` = Up (aligned with gravity reaction vector at rest)
+//! Hardware coordinate convention (empirically verified on XREAL 1S `3318:043e`):
+//! - Raw sensor frame is right-handed RDF: `+X` = Right, `+Y` = Down, `+Z` = Forward
+//!   (upright accelerometer reads `ay ≈ -9.8 m/s^2`, reclined back reads `az > 0`,
+//!   pitch-up = `+gx`, yaw-right = `+gy`, roll-right = `+gz`).
+//! - We apply a proper SO(3) 180° rotation around `+X` (`[x, -y, -z]`) into head frame:
+//!   `+X` = Right, `+Y` = Up, `+Z` = Back (right-handed).
+//! - World frame: `+Y` = Up (aligned with gravity reaction vector at rest).
 //! - Intrinsic YXZ Euler angles:
 //!   - `yaw`   (around `+Y`): positive = turn head left
 //!   - `pitch` (around `+X`): positive = look up
-//!   - `roll`  (around `+Z`): positive = tilt right ear down
+//!   - `roll`  (around `+Z`): negative = tilt right ear down, positive = tilt left ear down
 
 use serde::Serialize;
 use std::collections::VecDeque;
@@ -250,7 +254,7 @@ impl SensorFusion {
         self.q.mul(self.mount_rot).normalized()
     }
 
-    /// Ingest one raw IMU sample and return the updated orientation pose.
+    /// Ingest one raw IMU sample (in XREAL 1S RDF sensor frame) and return the updated orientation pose.
     pub fn update(
         &mut self,
         device_time_ns: u64,
@@ -258,11 +262,16 @@ impl SensorFusion {
         raw_accel: [f32; 3],
         temperature_c: f32,
     ) -> FusedPose {
-        let g = [raw_gyro[0] as f64, raw_gyro[1] as f64, raw_gyro[2] as f64];
+        // Proper SO(3) 180° rotation around +X: RDF (Right, Down, Forward) -> Head (Right, Up, Back)
+        let g = [
+            raw_gyro[0] as f64,
+            -(raw_gyro[1] as f64),
+            -(raw_gyro[2] as f64),
+        ];
         let a = [
             raw_accel[0] as f64,
-            raw_accel[1] as f64,
-            raw_accel[2] as f64,
+            -(raw_accel[1] as f64),
+            -(raw_accel[2] as f64),
         ];
 
         // Compute dt from hardware nanosecond timestamp (clamped to handle startup/glitches).
@@ -355,9 +364,12 @@ impl SensorFusion {
                 }
                 // Running average during initial lock-in
                 1.0 / (self.cal_samples_collected.min(100) as f64)
+            } else if rms_dev < 0.0045 {
+                // Dead-still surface (measured XREAL 1S resting std ≈ 0.0023 rad/s): track thermal drift quickly (~0.5s).
+                0.002
             } else {
-                // Slow thermal drift tracking once calibrated
-                0.0005
+                // Quiet moment: gentle drift tracking so slow head sway is never absorbed as bias.
+                0.0003
             };
             for i in 0..3 {
                 self.gyro_bias[i] += alpha * (g[i] - self.gyro_bias[i]);
@@ -449,10 +461,14 @@ mod tests {
 
     #[test]
     fn gravity_initialization_and_madgwick_convergence() {
-        // Sensor pitched up +30° around +X: world +Y = (0, 1, 0) appears in sensor frame as
-        // R_x(-30°) * (0, 1, 0) = (0, cos 30°, -sin 30°)
+        // Raw XREAL 1S RDF sensor pitched up +30° (reclined back):
+        // upward proper acceleration has ay = -g*cos(30°), az = +g*sin(30°).
         let angle = 30f64.to_radians();
-        let accel = [0.0f32, (9.81 * angle.cos()) as f32, (-9.81 * angle.sin()) as f32];
+        let accel = [
+            0.0f32,
+            (-9.81 * angle.cos()) as f32,
+            (9.81 * angle.sin()) as f32,
+        ];
 
         let mut fusion = SensorFusion::new(FusionConfig::default());
         let mut pose = fusion.update(1_000_000, [0.0; 3], accel, 30.0);
@@ -470,11 +486,11 @@ mod tests {
     #[test]
     fn integrates_yaw_and_recenters() {
         let mut fusion = SensorFusion::new(FusionConfig::default());
-        // Rotate left at 45 deg/s for 1 second (1000 samples at 1ms)
-        let omega = 45f64.to_radians() as f32;
-        let mut pose = fusion.update(1_000_000, [0.0, omega, 0.0], [0.0, 9.81, 0.0], 30.0);
+        // Raw RDF sensor: turning left is -gy (becomes +gy in head frame -> +yaw)
+        let omega = -(45f64.to_radians() as f32);
+        let mut pose = fusion.update(1_000_000, [0.0, omega, 0.0], [0.0, -9.81, 0.0], 30.0);
         for i in 2..=1001 {
-            pose = fusion.update(i * 1_000_000, [0.0, omega, 0.0], [0.0, 9.81, 0.0], 30.0);
+            pose = fusion.update(i * 1_000_000, [0.0, omega, 0.0], [0.0, -9.81, 0.0], 30.0);
         }
         assert!(
             (pose.euler_deg.yaw - 45.0).abs() < 1.0,
@@ -483,16 +499,17 @@ mod tests {
         );
 
         fusion.recenter();
-        let after = fusion.update(1002 * 1_000_000, [0.0; 3], [0.0, 9.81, 0.0], 30.0);
+        let after = fusion.update(1002 * 1_000_000, [0.0; 3], [0.0, -9.81, 0.0], 30.0);
         assert!(after.relative_deg.yaw.abs() < 0.2);
     }
 
     #[test]
     fn zupt_learns_stationary_gyro_bias() {
         let mut fusion = SensorFusion::new(FusionConfig::default());
-        let true_bias = [0.015f32, -0.022, 0.008];
+        // Raw RDF gyro bias -> head frame bias is [x, -y, -z]
+        let true_raw_bias = [0.015f32, 0.022, -0.008];
         for i in 1..=600 {
-            fusion.update(i * 1_000_000, true_bias, [0.0, 9.81, 0.0], 32.0);
+            fusion.update(i * 1_000_000, true_raw_bias, [0.0, -9.81, 0.0], 32.0);
         }
         assert!(fusion.is_calibrated());
         let est = fusion.gyro_bias();
