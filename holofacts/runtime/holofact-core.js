@@ -556,6 +556,7 @@ export class HolofactHud {
     this.steps = Array.isArray(options.steps) ? options.steps : [];
     this.title = options.title || "";
     this.mode = options.mode || "mono";
+    this.showBar = options.showBar !== false;
     this.stepIndex = 0;
     this.paused = false;
     this.onAction = options.onAction || (() => {});
@@ -617,6 +618,7 @@ export class HolofactHud {
 
       const bar = document.createElement("div");
       bar.className = "hf-hud-bar";
+      if (!this.showBar) bar.style.display = "none";
 
       const prevBtn = document.createElement("button");
       prevBtn.className = "hf-hud-btn";
@@ -746,12 +748,47 @@ export class HolofactHud {
 // Standard keyboard controls & auto-hide cursor in fullscreen stereo
 // ---------------------------------------------------------------------------
 
-export function bindHolofactKeys(handlers) {
+export function bindHolofactKeys(handlers, opts = {}) {
   if (typeof window === "undefined") return () => {};
+  const gameMode = !!opts.gameMode;
   const onKeyDown = (ev) => {
     const tag = (ev.target && ev.target.tagName) || "";
     if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
     if (ev.metaKey || ev.ctrlKey || ev.altKey) return;
+
+    if (gameMode) {
+      switch (ev.key) {
+        case "[":
+          ev.preventDefault();
+          handlers.stepDepth?.(-COMFORT.depthGainStep);
+          break;
+        case "]":
+          ev.preventDefault();
+          handlers.stepDepth?.(+COMFORT.depthGainStep);
+          break;
+        case "R":
+          if (ev.shiftKey) {
+            ev.preventDefault();
+            handlers.recenter?.();
+          }
+          break;
+        case "m":
+        case "M":
+          ev.preventDefault();
+          handlers.cycleMode?.();
+          break;
+        case "h":
+        case "H":
+          ev.preventDefault();
+          handlers.toggleHeadTrack?.();
+          break;
+        case "Escape":
+          ev.preventDefault();
+          handlers.close?.();
+          break;
+      }
+      return;
+    }
 
     switch (ev.key) {
       case " ":

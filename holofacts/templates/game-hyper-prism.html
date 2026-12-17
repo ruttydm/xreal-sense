@@ -1,0 +1,1771 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>HYPER-PRISM 3D — Stereoscopic Holographic Curveball</title>
+</head>
+<body>
+  <div id="holofact-root"></div>
+  <script type="module">
+    import { Holofact } from "/runtime/holofact-stereo.js";
+
+    // =========================================================================
+    // HYPER-PRISM 3D — Stereoscopic AR Curveball & Crystal-Fortress Breaker
+    // Built for XREAL 1S Full-SBS (3840x1080) & inline T3 Code Mono preview.
+    // =========================================================================
+
+    const Z_NEAR = 1.45;          // Paddle & impact plane (~+20 px crossed pop-out)
+    const Z_FAR = -3.70;          // Deep corridor wall (~-14 px uncrossed depth)
+    const HALF_W = 1.06;          // Tunnel half-width (20% bezel margin at Z_NEAR)
+    const HALF_H = 0.61;          // Tunnel half-height (clean band for top/bottom HUD cards)
+    const PADDLE_BASE_W = 0.42;
+    const PADDLE_BASE_H = 0.28;
+    const ORB_RADIUS = 0.088;
+    const BASE_ORB_SPEED = 3.25;
+    const MAX_ORB_SPEED = 5.45;
+    const MAGNUS_STRENGTH = 2.65;
+    const TRAIL_LEN = 26;
+
+    const holo = await Holofact.volumetric({
+      title: "HYPER-PRISM 3D",
+      cam: [0, 0.04, 3.85],
+      focus: [0, 0, -0.15],
+      fov: 44,
+      ipd: 0.092,
+      convergenceDistance: 4.0,
+      bloom: true,
+      bloomStrength: 0.36,
+      bloomRadius: 0.28,
+      bloomThreshold: 0.38,
+      headParallax: 0.26,
+      monoHeight: 460,
+      gameMode: true,
+    });
+
+    const T = holo.THREE;
+    const { scene } = holo;
+
+    // -------------------------------------------------------------------------
+    // Procedural WebAudio Arcade Synthesizer (zero external assets)
+    // -------------------------------------------------------------------------
+    const AudioSynth = (() => {
+      let ctx = null;
+      let muted = false;
+      const PENTA = [523.25, 587.33, 659.25, 783.99, 880.0, 1046.5, 1174.66, 1318.51];
+
+      function ensure() {
+        if (muted) return null;
+        if (!ctx && typeof window !== "undefined") {
+          const AC = window.AudioContext || window.webkitAudioContext;
+          if (AC) ctx = new AC();
+        }
+        if (ctx && ctx.state === "suspended") {
+          ctx.resume().catch(() => {});
+        }
+        return ctx;
+      }
+
+      function tone(freq, dur, type = "sine", vol = 0.12, pan = 0, freqEnd = null) {
+        const ac = ensure();
+        if (!ac) return;
+        const now = ac.currentTime;
+        const osc = ac.createOscillator();
+        const gain = ac.createGain();
+        osc.type = type;
+        osc.frequency.setValueAtTime(freq, now);
+        if (freqEnd) osc.frequency.exponentialRampToValueAtTime(Math.max(20, freqEnd), now + dur);
+
+        gain.gain.setValueAtTime(0.0001, now);
+        gain.gain.linearRampToValueAtTime(vol, now + 0.008);
+        gain.gain.exponentialRampToValueAtTime(0.0001, now + dur);
+
+        if (ac.createStereoPanner) {
+          const panner = ac.createStereoPanner();
+          panner.pan.value = Math.max(-0.85, Math.min(0.85, pan));
+          osc.connect(gain).connect(panner).connect(ac.destination);
+        } else {
+          osc.connect(gain).connect(ac.destination);
+        }
+        osc.start(now);
+        osc.stop(now + dur + 0.02);
+      }
+
+      return {
+        unlock: ensure,
+        toggleMute() {
+          muted = !muted;
+          return muted;
+        },
+        isMuted: () => muted,
+        wall(xNorm) {
+          tone(280 + Math.abs(xNorm) * 80, 0.065, "triangle", 0.075, xNorm * 0.7, 190);
+        },
+        paddle(overdrive) {
+          if (overdrive) {
+            tone(130, 0.22, "sawtooth", 0.16, 0, 520);
+            tone(523.25, 0.28, "triangle", 0.12, -0.25, 1046.5);
+            tone(783.99, 0.30, "sine", 0.11, 0.25, 1567.98);
+          } else {
+            tone(185, 0.11, "triangle", 0.13, 0, 310);
+            tone(92, 0.10, "sine", 0.12, 0, 58);
+          }
+        },
+        brick(combo, xNorm, armored = false) {
+          const idx = Math.min(PENTA.length - 1, Math.max(0, combo - 1));
+          const f = PENTA[idx];
+          if (armored) {
+            tone(f * 0.5, 0.09, "square", 0.07, xNorm * 0.6, f * 0.72);
+          } else {
+            tone(f, 0.16, "triangle", 0.11, xNorm * 0.7, f * 1.03);
+            tone(f * 2, 0.10, "sine", 0.055, xNorm * 0.7);
+          }
+        },
+        emp(xNorm) {
+          tone(190, 0.34, "sawtooth", 0.15, xNorm * 0.5, 42);
+          tone(640, 0.26, "triangle", 0.10, xNorm * 0.5, 140);
+        },
+        powerup() {
+          tone(523.25, 0.11, "sine", 0.11, -0.2, 659.25);
+          setTimeout(() => tone(783.99, 0.15, "triangle", 0.11, 0.2, 1046.5), 55);
+        },
+        parrySwing() {
+          tone(420, 0.09, "sine", 0.07, 0, 680);
+        },
+        bossHit(reflected = false) {
+          tone(reflected ? 150 : 210, 0.24, "sawtooth", 0.15, 0, reflected ? 620 : 95);
+          if (reflected) tone(880, 0.25, "triangle", 0.11, 0, 1320);
+        },
+        miss() {
+          tone(220, 0.32, "sawtooth", 0.14, 0, 68);
+          tone(165, 0.38, "triangle", 0.11, 0, 55);
+        },
+        waveClear() {
+          [523.25, 659.25, 783.99, 1046.5].forEach((f, i) => {
+            setTimeout(() => tone(f, 0.24, "triangle", 0.10, (i - 1.5) * 0.25), i * 70);
+          });
+        },
+      };
+    })();
+
+    // -------------------------------------------------------------------------
+    // 1. Stereoscopic Wireframe Depth Corridor + Ambient Starfield
+    // -------------------------------------------------------------------------
+    const corridorGroup = new T.Group();
+    corridorGroup.name = "corridor";
+    scene.add(corridorGroup);
+
+    function makeRectLoop(hw, hh, color, opacity = 0.65) {
+      const pts = [
+        new T.Vector3(-hw, -hh, 0),
+        new T.Vector3(hw, -hh, 0),
+        new T.Vector3(hw, hh, 0),
+        new T.Vector3(-hw, hh, 0),
+        new T.Vector3(-hw, -hh, 0),
+      ];
+      const geo = new T.BufferGeometry().setFromPoints(pts);
+      const mat = new T.LineBasicMaterial({ color, transparent: true, opacity });
+      return new T.Line(geo, mat);
+    }
+
+    const RING_COUNT = 9;
+    const corridorRings = [];
+    for (let i = 0; i < RING_COUNT; i++) {
+      const t = i / (RING_COUNT - 1);
+      const z = Z_NEAR + t * (Z_FAR - Z_NEAR);
+      const col = new T.Color().setHSL(0.49 + t * 0.09, 0.78, 0.56 - t * 0.28);
+      const ring = makeRectLoop(HALF_W, HALF_H, col, i === 0 ? 0.85 : 0.36 - t * 0.14);
+      ring.position.z = z;
+      ring.name = `tunnel-ring-${i}`;
+      corridorGroup.add(ring);
+      corridorRings.push(ring);
+    }
+
+    // 4 glowing corner longitudinal rails + floor/ceiling center guides
+    const railDefs = [
+      [-HALF_W, -HALF_H, 0.62],
+      [HALF_W, -HALF_H, 0.62],
+      [HALF_W, HALF_H, 0.62],
+      [-HALF_W, HALF_H, 0.62],
+      [0, -HALF_H, 0.18],
+      [0, HALF_H, 0.18],
+      [-HALF_W, 0, 0.16],
+      [HALF_W, 0, 0.16],
+    ];
+    for (const [rx, ry, op] of railDefs) {
+      const g = new T.BufferGeometry().setFromPoints([
+        new T.Vector3(rx, ry, Z_NEAR),
+        new T.Vector3(rx, ry, Z_FAR),
+      ]);
+      const m = new T.LineBasicMaterial({
+        color: op > 0.3 ? 0x3bd8c6 : 0x266f7a,
+        transparent: true,
+        opacity: op,
+      });
+      const ln = new T.Line(g, m);
+      ln.name = "tunnel-rail";
+      corridorGroup.add(ln);
+    }
+
+    // Subtle back-wall grid at Z_FAR
+    const backGridPts = [];
+    for (let gx = -3; gx <= 3; gx++) {
+      const x = (gx / 4) * HALF_W;
+      backGridPts.push(new T.Vector3(x, -HALF_H, Z_FAR), new T.Vector3(x, HALF_H, Z_FAR));
+    }
+    for (let gy = -2; gy <= 2; gy++) {
+      const y = (gy / 3) * HALF_H;
+      backGridPts.push(new T.Vector3(-HALF_W, y, Z_FAR), new T.Vector3(HALF_W, y, Z_FAR));
+    }
+    const backGrid = new T.LineSegments(
+      new T.BufferGeometry().setFromPoints(backGridPts),
+      new T.LineBasicMaterial({ color: 0x1a5b70, transparent: true, opacity: 0.35 })
+    );
+    backGrid.name = "back-grid";
+    corridorGroup.add(backGrid);
+
+    // Subtle deep-space dust drifting behind tunnel (audit-ignored ambient particles)
+    const starCount = 140;
+    const starPos = new Float32Array(starCount * 3);
+    for (let i = 0; i < starCount; i++) {
+      const angle = Math.random() * Math.PI * 2;
+      const rad = 1.25 + Math.random() * 1.4;
+      starPos[i * 3] = Math.cos(angle) * rad * 1.2;
+      starPos[i * 3 + 1] = Math.sin(angle) * rad * 0.72;
+      starPos[i * 3 + 2] = Z_FAR - 0.1 + Math.random() * (Z_NEAR - Z_FAR - 0.6);
+    }
+    const starGeo = new T.BufferGeometry();
+    starGeo.setAttribute("position", new T.BufferAttribute(starPos, 3));
+    const starPts = new T.Points(
+      starGeo,
+      new T.PointsMaterial({ color: 0x4ec4e8, size: 0.024, transparent: true, opacity: 0.38 })
+    );
+    starPts.userData.holofactAuditIgnore = true;
+    scene.add(starPts);
+
+    // -------------------------------------------------------------------------
+    // 2. Dynamic Depth-Tracker Laser Ring & Projected Intercept Reticle
+    // -------------------------------------------------------------------------
+    const depthTracker = makeRectLoop(HALF_W * 0.992, HALF_H * 0.992, 0x55ead4, 0.92);
+    depthTracker.name = "depth-tracker-ring";
+    depthTracker.position.z = 0;
+    scene.add(depthTracker);
+
+    // Projected X/Y intercept crosshair right on the paddle plane Z_NEAR
+    const interceptGroup = new T.Group();
+    interceptGroup.position.z = Z_NEAR - 0.004;
+    interceptGroup.userData.holofactAuditIgnore = true;
+    const icCirclePts = [];
+    for (let i = 0; i <= 24; i++) {
+      const a = (i / 24) * Math.PI * 2;
+      icCirclePts.push(new T.Vector3(Math.cos(a) * 0.11, Math.sin(a) * 0.11, 0));
+    }
+    const interceptRing = new T.Line(
+      new T.BufferGeometry().setFromPoints(icCirclePts),
+      new T.LineBasicMaterial({ color: 0xf2b84b, transparent: true, opacity: 0.45 })
+    );
+    interceptGroup.add(interceptRing);
+    scene.add(interceptGroup);
+
+    // -------------------------------------------------------------------------
+    // 3. Translucent Holographic Player Paddle (z = Z_NEAR)
+    // -------------------------------------------------------------------------
+    const paddleGroup = new T.Group();
+    paddleGroup.name = "player-paddle";
+    paddleGroup.position.set(0, 0, Z_NEAR);
+    scene.add(paddleGroup);
+
+    const paddleFillMat = new T.MeshBasicMaterial({
+      color: 0x55ead4,
+      transparent: true,
+      opacity: 0.13,
+      side: T.DoubleSide,
+      depthWrite: false,
+    });
+    const paddleFill = new T.Mesh(new T.PlaneGeometry(1, 1), paddleFillMat);
+    paddleGroup.add(paddleFill);
+
+    const paddleBorderMat = new T.LineBasicMaterial({
+      color: 0x55ead4,
+      transparent: true,
+      opacity: 0.96,
+    });
+    const paddleOuterBorder = makeRectLoop(0.5, 0.5, 0x55ead4, 0.96);
+    paddleOuterBorder.material = paddleBorderMat;
+    paddleGroup.add(paddleOuterBorder);
+
+    const paddleInnerBorder = makeRectLoop(0.41, 0.39, 0x4ec4e8, 0.45);
+    paddleGroup.add(paddleInnerBorder);
+
+    const crossPts = [
+      new T.Vector3(-0.14, 0, 0), new T.Vector3(0.14, 0, 0),
+      new T.Vector3(0, -0.14, 0), new T.Vector3(0, 0.14, 0),
+    ];
+    const paddleCross = new T.LineSegments(
+      new T.BufferGeometry().setFromPoints(crossPts),
+      new T.LineBasicMaterial({ color: 0xe6f2ef, transparent: true, opacity: 0.72 })
+    );
+    paddleGroup.add(paddleCross);
+
+    // Expanding Parry Shockwave Ring attached to paddle
+    const parryPts = [];
+    for (let i = 0; i <= 6; i++) {
+      const a = (i / 6) * Math.PI * 2;
+      parryPts.push(new T.Vector3(Math.cos(a) * 0.24, Math.sin(a) * 0.24, 0));
+    }
+    const parryMat = new T.LineBasicMaterial({
+      color: 0xf2b84b,
+      transparent: true,
+      opacity: 0,
+    });
+    const parryRing = new T.Line(new T.BufferGeometry().setFromPoints(parryPts), parryMat);
+    parryRing.userData.holofactAuditIgnore = true;
+    paddleGroup.add(parryRing);
+
+    // Serve laser sightline down the tunnel
+    const aimLineMat = new T.LineBasicMaterial({
+      color: 0x55ead4,
+      transparent: true,
+      opacity: 0.55,
+    });
+    const aimLine = new T.Line(
+      new T.BufferGeometry().setFromPoints([new T.Vector3(0, 0, 0), new T.Vector3(0, 0, -2.5)]),
+      aimLineMat
+    );
+    aimLine.userData.holofactAuditIgnore = true;
+    aimLine.visible = false;
+    scene.add(aimLine);
+
+    // -------------------------------------------------------------------------
+    // 4. Shared Geometries for Blocks, Orbs, Shards, Power-Ups, Boss
+    // -------------------------------------------------------------------------
+    const sharedBoxGeo = new T.BoxGeometry(1, 1, 1);
+    const sharedBoxEdges = new T.EdgesGeometry(sharedBoxGeo);
+    const sharedOctGeo = new T.OctahedronGeometry(1, 0);
+    const sharedOctEdges = new T.EdgesGeometry(sharedOctGeo);
+    const sharedOrbGeo = new T.SphereGeometry(ORB_RADIUS, 20, 14);
+    const sharedCageGeo = new T.IcosahedronGeometry(ORB_RADIUS * 1.38, 0);
+    const sharedCageEdges = new T.EdgesGeometry(sharedCageGeo);
+    const sharedShardGeo = new T.TetrahedronGeometry(0.055, 0);
+    const sharedBoltGeo = new T.OctahedronGeometry(0.068, 0);
+
+    // -------------------------------------------------------------------------
+    // 5. Post-Bloom Crisp Holographic UI Cards (uiScene, zero bloom blur!)
+    // -------------------------------------------------------------------------
+    const BEST_KEY = "holofact_hyper_prism_best_v1";
+    let bestScore = 0;
+    try {
+      bestScore = Number(localStorage.getItem(BEST_KEY) || "0") || 0;
+    } catch {}
+
+    const scoreCard = holo.addCard({
+      badge: "HYPER-PRISM 3D",
+      title: "SCORE 0",
+      body: `COMBO x1  ·  BEST ${bestScore}`,
+      position: [-1.18, 1.18, 0.25],
+      width: 1.42,
+      accent: "#55ead4",
+    });
+
+    const statusCard = holo.addCard({
+      badge: "WAVE 1  ·  PRISM GATE",
+      title: "SHIELDS  ◆ ◆ ◆",
+      body: "PARRY READY  ·  SFX ON",
+      position: [1.18, 1.18, 0.25],
+      width: 1.42,
+      accent: "#4ec4e8",
+    });
+
+    const centerCard = holo.addCard({
+      badge: "STEREOSCOPIC AR ARCADE",
+      title: "HYPER-PRISM 3D",
+      body: "Bend curveballs in 3D space · Shatter crystal vaults · Parry Boss bolts",
+      code: "CLICK or SPACE to Launch  ·  MOUSE or WASD to Steer",
+      position: [0, -0.38, 0.44],
+      width: 1.58,
+      bg: "rgba(3, 10, 15, 0.88)",
+      accent: "#55ead4",
+    });
+
+    const hintCard = holo.addCard({
+      code: "MOUSE / WASD Move · CLICK / SPACE Serve & Parry · V Audio · [ ] Depth · Esc Exit",
+      position: [0, -1.24, 0.25],
+      width: 2.65,
+      bg: "rgba(3, 9, 13, 0.86)",
+      accent: "#4ec4e8",
+    });
+
+    // -------------------------------------------------------------------------
+    // 6. Game State & Entities
+    // -------------------------------------------------------------------------
+    const state = {
+      phase: "title", // "title" | "serve" | "playing" | "wave_clear" | "gameover"
+      score: 0,
+      combo: 0,
+      maxCombo: 0,
+      wave: 1,
+      waveName: "PRISM GATE",
+      shields: 3,
+      paddleX: 0,
+      paddleY: 0,
+      paddleVx: 0,
+      paddleVy: 0,
+      targetX: 0,
+      targetY: 0,
+      paddleW: PADDLE_BASE_W,
+      paddleH: PADDLE_BASE_H,
+      parryActive: 0,
+      parryCooldown: 0,
+      wideTimer: 0,
+      pierceTimer: 0,
+      hitStop: 0,
+      shake: 0,
+      phaseTimer: 0,
+      usingKeyboard: false,
+    };
+
+    const orbs = [];
+    const bricks = [];
+    const shards = [];
+    const shockwaves = [];
+    const powerups = [];
+    const deflectors = [];
+    const bossBolts = [];
+    let boss = null;
+
+    // Group containers
+    const worldGroup = new T.Group();
+    worldGroup.name = "gameplay-entities";
+    scene.add(worldGroup);
+
+    const fxGroup = new T.Group();
+    fxGroup.userData.holofactAuditIgnore = true;
+    scene.add(fxGroup);
+
+    function syncHudCards() {
+      const best = Math.max(bestScore, state.score);
+      scoreCard.update({
+        badge: state.phase === "title" ? "DEMO ATTRACT" : "HYPER-PRISM 3D",
+        title: `SCORE ${state.score.toLocaleString()}`,
+        body: `COMBO x${Math.max(1, state.combo)}  ·  BEST ${best.toLocaleString()}`,
+        accent: state.combo >= 5 ? "#f2b84b" : "#55ead4",
+      });
+
+      const shieldIcons =
+        "◆ ".repeat(Math.max(0, state.shields)).trim() +
+        (state.shields < 3 ? " " + "◇ ".repeat(3 - Math.max(0, state.shields)).trim() : "");
+      const mods = [];
+      if (state.pierceTimer > 0) mods.push(`PIERCE ${Math.ceil(state.pierceTimer)}s`);
+      else if (state.wideTimer > 0) mods.push(`WIDE ${Math.ceil(state.wideTimer)}s`);
+      else mods.push(state.parryCooldown <= 0 ? "PARRY READY" : "PARRY RECHARGING");
+      mods.push(AudioSynth.isMuted() ? "MUTED" : "SFX ON");
+
+      statusCard.update({
+        badge: `WAVE ${state.wave}  ·  ${state.waveName}`,
+        title: `SHIELDS  ${shieldIcons.trim() || "DEPLETED"}`,
+        body: mods.join("  ·  "),
+        accent: state.shields <= 1 ? "#ea546c" : state.pierceTimer > 0 ? "#c97be8" : "#4ec4e8",
+      });
+    }
+
+    // -------------------------------------------------------------------------
+    // 7. Visual FX Spawners (Shards & Expanding 3D Shockwaves)
+    // -------------------------------------------------------------------------
+    function spawnShockwave(x, y, z, color, maxRadius = 0.55, dur = 0.38, isRect = false) {
+      let pts;
+      if (isRect) {
+        pts = [
+          new T.Vector3(-HALF_W * 0.98, -HALF_H * 0.98, 0),
+          new T.Vector3(HALF_W * 0.98, -HALF_H * 0.98, 0),
+          new T.Vector3(HALF_W * 0.98, HALF_H * 0.98, 0),
+          new T.Vector3(-HALF_W * 0.98, HALF_H * 0.98, 0),
+          new T.Vector3(-HALF_W * 0.98, -HALF_H * 0.98, 0),
+        ];
+      } else {
+        pts = [];
+        for (let i = 0; i <= 24; i++) {
+          const a = (i / 24) * Math.PI * 2;
+          pts.push(new T.Vector3(Math.cos(a), Math.sin(a), 0));
+        }
+      }
+      const mat = new T.LineBasicMaterial({ color, transparent: true, opacity: 0.95 });
+      const line = new T.Line(new T.BufferGeometry().setFromPoints(pts), mat);
+      line.position.set(x, y, z);
+      line.userData.holofactAuditIgnore = true;
+      fxGroup.add(line);
+      shockwaves.push({
+        mesh: line,
+        mat,
+        age: 0,
+        dur,
+        maxRadius,
+        isRect,
+        vz: isRect ? -7.2 : 0,
+      });
+    }
+
+    function spawnShards(x, y, z, color, count = 12, speed = 2.4) {
+      for (let i = 0; i < count; i++) {
+        const mat = new T.MeshBasicMaterial({
+          color,
+          wireframe: i % 3 === 0,
+          transparent: true,
+          opacity: 0.92,
+        });
+        const mesh = new T.Mesh(sharedShardGeo, mat);
+        mesh.position.set(x, y, z);
+        mesh.scale.setScalar(0.6 + Math.random() * 0.95);
+        mesh.userData.holofactAuditIgnore = true;
+        fxGroup.add(mesh);
+
+        const theta = Math.random() * Math.PI * 2;
+        const phi = Math.acos(2 * Math.random() - 1);
+        const spd = speed * (0.45 + Math.random() * 0.9);
+        shards.push({
+          mesh,
+          mat,
+          vx: Math.sin(phi) * Math.cos(theta) * spd,
+          vy: Math.sin(phi) * Math.sin(theta) * spd,
+          vz: Math.cos(phi) * spd * 0.9 + 0.55,
+          rx: (Math.random() - 0.5) * 14,
+          ry: (Math.random() - 0.5) * 14,
+          age: 0,
+          dur: 0.45 + Math.random() * 0.35,
+        });
+      }
+    }
+
+    function spawnPowerup(x, y, z) {
+      const roll = Math.random();
+      const kind = roll < 0.38 ? "multi" : roll < 0.72 ? "wide" : "pierce";
+      const color = kind === "multi" ? 0x55ead4 : kind === "wide" ? 0xf2b84b : 0xc97be8;
+
+      const group = new T.Group();
+      group.position.set(x, y, z);
+      const core = new T.Mesh(
+        sharedOctGeo,
+        new T.MeshBasicMaterial({ color, transparent: true, opacity: 0.65 })
+      );
+      core.scale.setScalar(0.095);
+      const wire = new T.LineSegments(
+        sharedOctEdges,
+        new T.LineBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.95 })
+      );
+      wire.scale.setScalar(0.115);
+      group.add(core, wire);
+      group.userData.holofactAuditIgnore = true;
+      fxGroup.add(group);
+
+      powerups.push({ kind, color, group, x, y, z, vz: 1.75 });
+    }
+
+    // -------------------------------------------------------------------------
+    // 8. Plasma Orb Builder (with Rotating Spin Cage & 3D Ribbon Trail)
+    // -------------------------------------------------------------------------
+    function createOrb({ x = 0, y = 0, z = Z_NEAR - 0.14, vx = 0, vy = 0, vz = -BASE_ORB_SPEED, overdrive = false } = {}) {
+      const group = new T.Group();
+      group.name = "plasma-orb";
+      group.position.set(x, y, z);
+
+      const coreMat = new T.MeshBasicMaterial({ color: overdrive ? 0xfff0b0 : 0xd8fff8 });
+      const core = new T.Mesh(sharedOrbGeo, coreMat);
+
+      const haloMat = new T.MeshBasicMaterial({
+        color: overdrive ? 0xf2b84b : 0x55ead4,
+        transparent: true,
+        opacity: 0.34,
+        depthWrite: false,
+      });
+      const halo = new T.Mesh(sharedOrbGeo, haloMat);
+      halo.scale.setScalar(1.48);
+
+      const cageMat = new T.LineBasicMaterial({
+        color: overdrive ? 0xf2b84b : 0x55ead4,
+        transparent: true,
+        opacity: 0.9,
+      });
+      const cage = new T.LineSegments(sharedCageEdges, cageMat);
+      group.add(core, halo, cage);
+      worldGroup.add(group);
+
+      // 3D fading trail
+      const trailPos = new Float32Array(TRAIL_LEN * 3);
+      const trailCol = new Float32Array(TRAIL_LEN * 3);
+      for (let i = 0; i < TRAIL_LEN; i++) {
+        trailPos[i * 3] = x;
+        trailPos[i * 3 + 1] = y;
+        trailPos[i * 3 + 2] = z;
+      }
+      const trailGeo = new T.BufferGeometry();
+      trailGeo.setAttribute("position", new T.BufferAttribute(trailPos, 3));
+      trailGeo.setAttribute("color", new T.BufferAttribute(trailCol, 3));
+      const trailMat = new T.LineBasicMaterial({
+        vertexColors: true,
+        transparent: true,
+        opacity: 0.85,
+      });
+      const trailLine = new T.Line(trailGeo, trailMat);
+      trailLine.userData.holofactAuditIgnore = true;
+      fxGroup.add(trailLine);
+
+      const orb = {
+        group,
+        coreMat,
+        haloMat,
+        cage,
+        cageMat,
+        trailLine,
+        trailGeo,
+        trailPos,
+        trailCol,
+        x, y, z,
+        vx, vy, vz,
+        spinX: 0,
+        spinY: 0,
+        overdrive,
+        pierceCharges: overdrive ? 2 : 0,
+        tethered: false,
+      };
+      orbs.push(orb);
+      return orb;
+    }
+
+    function removeOrb(orb) {
+      worldGroup.remove(orb.group);
+      fxGroup.remove(orb.trailLine);
+      orb.coreMat.dispose();
+      orb.haloMat.dispose();
+      orb.cageMat.dispose();
+      orb.trailGeo.dispose();
+      orb.trailLine.material.dispose();
+      const idx = orbs.indexOf(orb);
+      if (idx >= 0) orbs.splice(idx, 1);
+    }
+
+    function clearAllOrbs() {
+      while (orbs.length > 0) removeOrb(orbs[0]);
+    }
+
+    // -------------------------------------------------------------------------
+    // 9. Crystal Fortress, Rotating Deflector Rings & Boss Sentinel Wave Builder
+    // -------------------------------------------------------------------------
+    function addCrystalBrick(x, y, z, w, h, d, kind = "standard") {
+      const palette =
+        kind === "emp"
+          ? { fill: 0xd64ef2, edge: 0xffb8ff, hp: 1, pts: 180 }
+          : kind === "armored"
+            ? { fill: 0xf2a93b, edge: 0xffe49e, hp: 2, pts: 150 }
+            : { fill: z < -2.0 ? 0x2b9ed8 : 0x22c7b8, edge: 0x9efcf2, hp: 1, pts: 100 };
+
+      const group = new T.Group();
+      group.name = `crystal-${kind}`;
+      group.position.set(x, y, z);
+
+      const fillMat = new T.MeshPhongMaterial({
+        color: palette.fill,
+        emissive: palette.fill,
+        emissiveIntensity: kind === "emp" ? 0.44 : kind === "armored" ? 0.32 : 0.22,
+        transparent: true,
+        opacity: kind === "armored" ? 0.78 : 0.62,
+        shininess: 95,
+      });
+      const fill = new T.Mesh(sharedBoxGeo, fillMat);
+      fill.scale.set(w, h, d);
+
+      const edgeMat = new T.LineBasicMaterial({
+        color: palette.edge,
+        transparent: true,
+        opacity: 0.92,
+      });
+      const edges = new T.LineSegments(sharedBoxEdges, edgeMat);
+      edges.scale.set(w * 1.005, h * 1.005, d * 1.005);
+      group.add(fill, edges);
+
+      let coreMesh = null;
+      if (kind === "emp") {
+        coreMesh = new T.Mesh(
+          sharedOctGeo,
+          new T.MeshBasicMaterial({ color: 0xffc6ff })
+        );
+        coreMesh.scale.setScalar(Math.min(w, h) * 0.28);
+        group.add(coreMesh);
+      }
+
+      worldGroup.add(group);
+      const b = {
+        group, fillMat, edgeMat, coreMesh,
+        x, y, z, w, h, d,
+        kind,
+        hp: palette.hp,
+        maxHp: palette.hp,
+        pts: palette.pts,
+        color: palette.fill,
+        hitFlash: 0,
+        phase: Math.random() * Math.PI * 2,
+      };
+      bricks.push(b);
+      return b;
+    }
+
+    function removeBrick(b) {
+      worldGroup.remove(b.group);
+      b.fillMat.dispose();
+      b.edgeMat.dispose();
+      if (b.coreMesh) b.coreMesh.material.dispose();
+      const idx = bricks.indexOf(b);
+      if (idx >= 0) bricks.splice(idx, 1);
+    }
+
+    function addDeflectorRing(z, radius, arcCount, speed) {
+      const group = new T.Group();
+      group.name = "deflector-ring";
+      group.position.set(0, 0, z);
+      const segments = [];
+      const arcSpan = 0.72; // radians per solid shield arc
+      for (let i = 0; i < arcCount; i++) {
+        const baseAngle = (i / arcCount) * Math.PI * 2;
+        const geo = new T.TorusGeometry(radius, 0.036, 8, 18, arcSpan);
+        const mat = new T.MeshBasicMaterial({
+          color: 0xf2b84b,
+          transparent: true,
+          opacity: 0.85,
+        });
+        const mesh = new T.Mesh(geo, mat);
+        mesh.rotation.z = baseAngle;
+        group.add(mesh);
+        segments.push({ mesh, geo, mat, baseAngle, arcSpan });
+      }
+      worldGroup.add(group);
+      deflectors.push({ group, z, radius, speed, angle: 0, segments });
+    }
+
+    function spawnBoss(wave) {
+      const z = -2.45;
+      const maxHp = 8 + Math.floor(wave / 3) * 4;
+      const group = new T.Group();
+      group.name = "boss-sentinel";
+      group.position.set(0, 0, z);
+
+      const coreMat = new T.MeshPhongMaterial({
+        color: 0xea546c,
+        emissive: 0xea546c,
+        emissiveIntensity: 0.65,
+        transparent: true,
+        opacity: 0.78,
+        shininess: 110,
+      });
+      const core = new T.Mesh(sharedOctGeo, coreMat);
+      core.scale.setScalar(0.32);
+
+      const wireMat = new T.LineBasicMaterial({ color: 0xffd0d8, transparent: true, opacity: 0.96 });
+      const wire = new T.LineSegments(sharedOctEdges, wireMat);
+      wire.scale.setScalar(0.35);
+
+      const ringGeo = new T.TorusGeometry(0.46, 0.018, 8, 36);
+      const ringMat = new T.MeshBasicMaterial({ color: 0xf2b84b, transparent: true, opacity: 0.72 });
+      const orbitRing = new T.Mesh(ringGeo, ringMat);
+
+      group.add(core, wire, orbitRing);
+      worldGroup.add(group);
+
+      boss = {
+        group, core, coreMat, wire, wireMat, orbitRing, ringGeo, ringMat,
+        x: 0, y: 0, z,
+        radius: 0.34,
+        hp: maxHp,
+        maxHp,
+        fireTimer: 2.2,
+        hitFlash: 0,
+        movePhase: 0,
+      };
+    }
+
+    function clearBoss() {
+      if (!boss) return;
+      worldGroup.remove(boss.group);
+      boss.coreMat.dispose();
+      boss.wireMat.dispose();
+      boss.ringGeo.dispose();
+      boss.ringMat.dispose();
+      boss = null;
+    }
+
+    function clearBossBolts() {
+      while (bossBolts.length > 0) {
+        const bolt = bossBolts.pop();
+        worldGroup.remove(bolt.mesh);
+        bolt.mat.dispose();
+      }
+    }
+
+    function clearWaveGeometry() {
+      while (bricks.length > 0) removeBrick(bricks[0]);
+      while (deflectors.length > 0) {
+        const d = deflectors.pop();
+        worldGroup.remove(d.group);
+        for (const s of d.segments) {
+          s.geo.dispose();
+          s.mat.dispose();
+        }
+      }
+      while (powerups.length > 0) {
+        const p = powerups.pop();
+        fxGroup.remove(p.group);
+      }
+      clearBoss();
+      clearBossBolts();
+    }
+
+    const WAVE_NAMES = [
+      "PRISM GATE",
+      "ORBITAL SHIELD",
+      "CORE SENTINEL",
+      "TWIN VAULTS",
+      "HYPER-MATRIX",
+    ];
+
+    function buildWave(waveNum) {
+      clearWaveGeometry();
+      state.wave = waveNum;
+      state.waveName = WAVE_NAMES[(waveNum - 1) % WAVE_NAMES.length];
+
+      const bw = 0.28;
+      const bh = 0.18;
+      const bd = 0.22;
+
+      if (waveNum === 1) {
+        // 3D V-Chevron depth arch with 2 glowing EMP detonators
+        const cols = [-0.74, -0.37, 0, 0.37, 0.74];
+        const rows = [-0.26, 0, 0.26];
+        for (const ry of rows) {
+          for (let ci = 0; ci < cols.length; ci++) {
+            const rx = cols[ci];
+            if (Math.abs(ry) > 0.1 && ci === 2) continue;
+            const z = -1.65 - Math.abs(ci - 2) * 0.36;
+            const kind =
+              ry === 0 && (ci === 1 || ci === 3)
+                ? "emp"
+                : ry === 0 && ci === 2
+                  ? "armored"
+                  : "standard";
+            addCrystalBrick(rx, ry, z, bw, bh, bd, kind);
+          }
+        }
+      } else if (waveNum === 2) {
+        // Multi-depth diamond fortress behind a rotating golden deflector ring
+        addDeflectorRing(-0.95, 0.44, 2, 0.92);
+        const coords = [
+          [0, 0.34, -1.85, "armored"],
+          [-0.40, 0.17, -2.05, "standard"],
+          [0.40, 0.17, -2.05, "standard"],
+          [-0.76, 0, -2.35, "standard"],
+          [0, 0, -2.20, "emp"],
+          [0.76, 0, -2.35, "standard"],
+          [-0.40, -0.17, -2.05, "standard"],
+          [0.40, -0.17, -2.05, "standard"],
+          [0, -0.34, -1.85, "armored"],
+          [-0.40, 0, -2.85, "armored"],
+          [0.40, 0, -2.85, "armored"],
+        ];
+        for (const [x, y, z, k] of coords) addCrystalBrick(x, y, z, bw, bh, bd, k);
+      } else if (waveNum % 3 === 0) {
+        // Boss Sentinel Wave! Flanked by EMP crystals & armored bastions
+        state.waveName = "CORE SENTINEL";
+        spawnBoss(waveNum);
+        addDeflectorRing(-1.45, 0.56, 2, -0.78);
+        const flank = [
+          [-0.78, 0.32, -1.80, "armored"],
+          [0.78, 0.32, -1.80, "armored"],
+          [-0.78, -0.32, -1.80, "armored"],
+          [0.78, -0.32, -1.80, "armored"],
+          [-0.78, 0, -2.25, "emp"],
+          [0.78, 0, -2.25, "emp"],
+        ];
+        for (const [x, y, z, k] of flank) addCrystalBrick(x, y, z, bw * 0.92, bh, bd, k);
+      } else if (waveNum === 4) {
+        // Twin split-depth vaults
+        addDeflectorRing(-0.90, 0.48, 2, 1.05);
+        addDeflectorRing(-2.15, 0.52, 2, -0.85);
+        for (const sx of [-1, 1]) {
+          for (const ry of [-0.28, 0, 0.28]) {
+            addCrystalBrick(sx * 0.68, ry, -1.50, bw, bh, bd, ry === 0 ? "armored" : "standard");
+            addCrystalBrick(sx * 0.34, ry, -2.65, bw, bh, bd, ry === 0 ? "emp" : "standard");
+          }
+        }
+      } else {
+        // Procedural endless symmetric 3D crystal matrix
+        addDeflectorRing(-0.95, 0.46, 2 + (waveNum % 2), (waveNum % 2 ? 1 : -1) * (0.9 + waveNum * 0.06));
+        const cols = [-0.74, -0.37, 0, 0.37, 0.74];
+        const rows = [-0.30, 0, 0.30];
+        for (let ri = 0; ri < rows.length; ri++) {
+          for (let ci = 0; ci < cols.length; ci++) {
+            const sym = Math.abs(ci - 2);
+            if ((waveNum + ri + sym) % 3 === 0) continue;
+            const z = -1.55 - ((sym + ri) % 3) * 0.48;
+            const kind =
+              sym === 1 && ri === 1
+                ? "emp"
+                : (sym === 0 || (waveNum > 5 && ri !== 1))
+                  ? "armored"
+                  : "standard";
+            addCrystalBrick(cols[ci], rows[ri], z, bw, bh, bd, kind);
+          }
+        }
+      }
+      syncHudCards();
+    }
+
+    // -------------------------------------------------------------------------
+    // 10. Game Flow Helpers (Start, Serve, Damage, Detonation, Wave Clear)
+    // -------------------------------------------------------------------------
+    function prepareServe() {
+      clearAllOrbs();
+      const orb = createOrb({
+        x: state.paddleX,
+        y: state.paddleY,
+        z: Z_NEAR - 0.16,
+        vx: 0,
+        vy: 0,
+        vz: 0,
+      });
+      orb.tethered = true;
+      state.phase = "serve";
+      aimLine.visible = true;
+      centerCard.update({
+        badge: `WAVE ${state.wave}  ·  ${state.waveName}`,
+        title: "READY TO SERVE",
+        body: "Aim paddle · Click or press SPACE to launch into the vault",
+        code: "Tip: Move paddle on impact to bend a 3D Magnus Curveball!",
+        accent: "#55ead4",
+      });
+      centerCard.setVisible(true);
+      syncHudCards();
+    }
+
+    function launchServe() {
+      const orb = orbs[0];
+      if (!orb || !orb.tethered) return;
+      orb.tethered = false;
+      const spd = Math.min(MAX_ORB_SPEED, BASE_ORB_SPEED + (state.wave - 1) * 0.22);
+      orb.vx = state.paddleVx * 0.32 + (Math.random() - 0.5) * 0.35;
+      orb.vy = state.paddleVy * 0.32 + 0.14;
+      orb.vz = -spd;
+      orb.spinX = Math.max(-1.8, Math.min(1.8, state.paddleVx * 0.55));
+      orb.spinY = Math.max(-1.8, Math.min(1.8, state.paddleVy * 0.55));
+      state.phase = "playing";
+      aimLine.visible = false;
+      centerCard.setVisible(false);
+      AudioSynth.paddle(false);
+      spawnShockwave(orb.x, orb.y, Z_NEAR - 0.06, 0x55ead4, 0.38, 0.25);
+    }
+
+    function startNewGame() {
+      AudioSynth.unlock();
+      state.score = 0;
+      state.combo = 0;
+      state.maxCombo = 0;
+      state.shields = 3;
+      state.wideTimer = 0;
+      state.pierceTimer = 0;
+      state.parryActive = 0;
+      state.parryCooldown = 0;
+      state.hitStop = 0;
+      state.shake = 0;
+      buildWave(1);
+      prepareServe();
+    }
+
+    function triggerParryPulse() {
+      if (state.parryCooldown > 0) return;
+      state.parryActive = 0.22;
+      state.parryCooldown = 0.62;
+      AudioSynth.parrySwing();
+      spawnShockwave(state.paddleX, state.paddleY, Z_NEAR - 0.02, 0xf2b84b, 0.42, 0.24);
+      syncHudCards();
+    }
+
+    function addScore(pts) {
+      state.score += Math.round(pts);
+      if (state.score > bestScore) {
+        bestScore = state.score;
+        try {
+          localStorage.setItem(BEST_KEY, String(bestScore));
+        } catch {}
+      }
+    }
+
+    function shatterBrick(b, orb, fromChain = false) {
+      const idx = bricks.indexOf(b);
+      if (idx < 0) return;
+      const bx = b.x, by = b.y, bz = b.z, bcol = b.color, bkind = b.kind, bpts = b.pts;
+      removeBrick(b);
+
+      state.combo += 1;
+      state.maxCombo = Math.max(state.maxCombo, state.combo);
+      const mult = Math.min(8, 1 + Math.floor(state.combo / 3));
+      const bonus = orb?.overdrive ? 2 : 1;
+      addScore(bpts * mult * bonus);
+
+      spawnShards(bx, by, bz, bcol, bkind === "emp" ? 18 : 11, bkind === "emp" ? 3.2 : 2.2);
+      spawnShockwave(bx, by, bz, bcol, bkind === "emp" ? 0.72 : 0.36, bkind === "emp" ? 0.42 : 0.26);
+
+      if (bkind === "emp") {
+        AudioSynth.emp(bx / HALF_W);
+        state.hitStop = Math.max(state.hitStop, 0.028);
+        state.shake = Math.max(state.shake, 0.042);
+        // 3D Chain Detonation!
+        const neighbors = bricks.filter((o) => {
+          const dx = o.x - bx, dy = o.y - by, dz = o.z - bz;
+          return dx * dx + dy * dy + dz * dz < 0.74 * 0.74;
+        });
+        for (const n of neighbors) {
+          shatterBrick(n, orb, true);
+        }
+        if (boss) {
+          const dx = boss.x - bx, dy = boss.y - by, dz = boss.z - bz;
+          if (dx * dx + dy * dy + dz * dz < 1.05 * 1.05) {
+            damageBoss(2, bx, by, bz, true);
+          }
+        }
+      } else if (!fromChain) {
+        AudioSynth.brick(state.combo, bx / HALF_W, false);
+      }
+
+      if (state.phase === "playing" && !fromChain && Math.random() < 0.22 && powerups.length < 2) {
+        spawnPowerup(bx, by, bz);
+      }
+      syncHudCards();
+    }
+
+    function damageBoss(dmg, hx, hy, hz, reflected = false) {
+      if (!boss) return;
+      boss.hp -= dmg;
+      boss.hitFlash = 0.22;
+      state.combo += 1;
+      addScore(dmg * 250);
+      AudioSynth.bossHit(reflected);
+      spawnShards(hx, hy, hz, reflected ? 0xf2b84b : 0xea546c, reflected ? 18 : 10, 2.8);
+      spawnShockwave(boss.x, boss.y, boss.z, 0xea546c, 0.65, 0.35);
+      state.hitStop = Math.max(state.hitStop, reflected ? 0.036 : 0.02);
+      state.shake = Math.max(state.shake, reflected ? 0.048 : 0.026);
+
+      if (boss.hp <= 0) {
+        const bx = boss.x, by = boss.y, bz = boss.z;
+        clearBoss();
+        clearBossBolts();
+        addScore(1500);
+        spawnShards(bx, by, bz, 0xf2b84b, 28, 3.8);
+        spawnShockwave(bx, by, bz, 0xf2b84b, 1.15, 0.55);
+        AudioSynth.emp(0);
+        state.hitStop = 0.05;
+        state.shake = 0.06;
+      }
+      syncHudCards();
+    }
+
+    function checkWaveCleared() {
+      if (state.phase !== "playing") return;
+      if (bricks.length === 0 && !boss) {
+        state.phase = "wave_clear";
+        state.phaseTimer = 1.85;
+        addScore(500 * state.wave);
+        clearBossBolts();
+        AudioSynth.waveClear();
+        spawnShockwave(0, 0, Z_NEAR - 0.1, 0x55ead4, 1.0, 0.55, true);
+        centerCard.update({
+          badge: `WAVE ${state.wave} CLEARED`,
+          title: `+${(500 * state.wave).toLocaleString()} VAULT BONUS`,
+          body: `Next sector: WAVE ${state.wave + 1} · Prepare for higher velocity`,
+          code: `Max Combo: x${state.maxCombo}  ·  Shields: ${state.shields}/3`,
+          accent: "#4fd9a8",
+        });
+        centerCard.setVisible(true);
+        syncHudCards();
+      }
+    }
+
+    function loseShield() {
+      state.shields -= 1;
+      state.combo = 0;
+      state.shake = 0.055;
+      AudioSynth.miss();
+      spawnShockwave(state.paddleX, state.paddleY, Z_NEAR, 0xea546c, 0.72, 0.4);
+      if (state.shields <= 0) {
+        state.phase = "gameover";
+        clearAllOrbs();
+        clearBossBolts();
+        centerCard.update({
+          badge: "SHIELDS DEPLETED",
+          title: `FINAL SCORE  ${state.score.toLocaleString()}`,
+          body: `Reached Wave ${state.wave} (${state.waveName})  ·  Best Combo x${state.maxCombo}`,
+          code: "CLICK, SPACE, or R to Play Again  ·  Esc to Exit",
+          accent: "#ea546c",
+        });
+        centerCard.setVisible(true);
+      } else {
+        prepareServe();
+      }
+      syncHudCards();
+    }
+
+    // -------------------------------------------------------------------------
+    // 11. Input Handling (Mouse/Trackpad Eye-Mapped + WASD/Arrows + Space/Click)
+    // -------------------------------------------------------------------------
+    const keysDown = new Set();
+
+    function handleActionPress() {
+      AudioSynth.unlock();
+      if (state.phase === "title" || state.phase === "gameover") {
+        startNewGame();
+      } else if (state.phase === "serve") {
+        launchServe();
+      } else if (state.phase === "playing") {
+        triggerParryPulse();
+      }
+    }
+
+    const dom = holo.renderer.domElement;
+    dom.style.cursor = "crosshair";
+
+    const onPointerMove = (e) => {
+      if (state.phase === "title") return;
+      state.usingKeyboard = false;
+      const p = holo.eyeNormalizedPointer(e.clientX, e.clientY);
+      const maxX = HALF_W - state.paddleW * 0.5;
+      const maxY = HALF_H - state.paddleH * 0.5;
+      state.targetX = Math.max(-maxX, Math.min(maxX, p.x * HALF_W * 1.18));
+      state.targetY = Math.max(-maxY, Math.min(maxY, p.y * HALF_H * 1.24));
+    };
+
+    const onPointerDown = (e) => {
+      if (e.button !== 0) return;
+      onPointerMove(e);
+      handleActionPress();
+    };
+
+    const onKeyDown = (e) => {
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      const k = e.key.toLowerCase();
+      if (["arrowleft", "arrowright", "arrowup", "arrowdown", " ", "w", "a", "s", "d"].includes(k)) {
+        e.preventDefault();
+      }
+      keysDown.add(k);
+
+      if (k === " " || k === "enter") {
+        handleActionPress();
+      } else if (k === "v") {
+        const m = AudioSynth.toggleMute();
+        holo.hud.showToast(m ? "Audio Muted" : "Audio Enabled");
+        syncHudCards();
+      } else if (k === "r" && !e.shiftKey && state.phase === "gameover") {
+        startNewGame();
+      }
+    };
+
+    const onKeyUp = (e) => {
+      keysDown.delete(e.key.toLowerCase());
+    };
+
+    dom.addEventListener("pointermove", onPointerMove);
+    dom.addEventListener("pointerdown", onPointerDown);
+    window.addEventListener("keydown", onKeyDown);
+    window.addEventListener("keyup", onKeyUp);
+
+    // -------------------------------------------------------------------------
+    // 12. Boot Title Screen with Alive Attract Demo
+    // -------------------------------------------------------------------------
+    buildWave(1);
+    createOrb({ x: -0.25, y: 0.12, z: 0.15, vx: 0.72, vy: 0.34, vz: -BASE_ORB_SPEED * 0.92 });
+    orbs[0].spinX = 0.65;
+    syncHudCards();
+
+    // -------------------------------------------------------------------------
+    // 13. Main 60 Hz Stereoscopic Simulation Loop
+    // -------------------------------------------------------------------------
+    holo.onFrame((t, rawDt) => {
+      const dt = Math.min(rawDt, 0.04);
+
+      // Gentle ambient rotation of deep space dust
+      starPts.rotation.z = t * 0.02;
+
+      // Micro hit-stop for heavy shatter/parry punch
+      if (state.hitStop > 0) {
+        state.hitStop = Math.max(0, state.hitStop - dt);
+        return;
+      }
+
+      // Subtle stereo-safe camera focus micro-shake
+      if (state.shake > 0.0005) {
+        state.shake *= Math.exp(-18 * dt);
+        holo.targetFocus.set(
+          (Math.random() - 0.5) * state.shake,
+          (Math.random() - 0.5) * state.shake,
+          -0.15
+        );
+      } else {
+        holo.targetFocus.set(0, 0, -0.15);
+      }
+
+      // Power-up timers & paddle sizing
+      if (state.wideTimer > 0) {
+        state.wideTimer = Math.max(0, state.wideTimer - dt);
+        if (state.wideTimer === 0) syncHudCards();
+      }
+      if (state.pierceTimer > 0) {
+        state.pierceTimer = Math.max(0, state.pierceTimer - dt);
+        if (state.pierceTimer === 0) syncHudCards();
+      }
+      const wantW = state.wideTimer > 0 ? PADDLE_BASE_W * 1.42 : PADDLE_BASE_W;
+      const wantH = state.wideTimer > 0 ? PADDLE_BASE_H * 1.24 : PADDLE_BASE_H;
+      state.paddleW += (wantW - state.paddleW) * Math.min(1, dt * 10);
+      state.paddleH += (wantH - state.paddleH) * Math.min(1, dt * 10);
+      paddleGroup.scale.set(state.paddleW, state.paddleH, 1);
+
+      // Parry cooldown & visual pulse ring
+      if (state.parryActive > 0) {
+        state.parryActive = Math.max(0, state.parryActive - dt);
+        const u = 1 - state.parryActive / 0.22;
+        parryRing.scale.setScalar(1 + u * 2.2);
+        parryMat.opacity = (1 - u) * 0.95;
+        paddleBorderMat.color.setHex(0xf2b84b);
+        paddleFillMat.color.setHex(0xf2b84b);
+        paddleFillMat.opacity = 0.26;
+      } else {
+        parryMat.opacity = 0;
+        const pCol = state.pierceTimer > 0 ? 0xc97be8 : state.wideTimer > 0 ? 0xf2b84b : 0x55ead4;
+        paddleBorderMat.color.setHex(pCol);
+        paddleFillMat.color.setHex(pCol);
+        paddleFillMat.opacity = 0.13;
+      }
+      if (state.parryCooldown > 0) {
+        const prev = state.parryCooldown;
+        state.parryCooldown = Math.max(0, state.parryCooldown - dt);
+        if (prev > 0 && state.parryCooldown === 0) syncHudCards();
+      }
+
+      // Paddle movement (Attract AI vs Keyboard vs Smooth Pointer)
+      const maxX = HALF_W - state.paddleW * 0.5;
+      const maxY = HALF_H - state.paddleH * 0.5;
+      const prevPx = state.paddleX;
+      const prevPy = state.paddleY;
+
+      if (state.phase === "title") {
+        // Auto-track attract orb smoothly
+        const ref = orbs[0];
+        if (ref) {
+          state.targetX = Math.max(-maxX, Math.min(maxX, ref.x));
+          state.targetY = Math.max(-maxY, Math.min(maxY, ref.y));
+        }
+        state.paddleX += (state.targetX - state.paddleX) * Math.min(1, dt * 9);
+        state.paddleY += (state.targetY - state.paddleY) * Math.min(1, dt * 9);
+      } else {
+        let kx = 0, ky = 0;
+        if (keysDown.has("a") || keysDown.has("arrowleft")) kx -= 1;
+        if (keysDown.has("d") || keysDown.has("arrowright")) kx += 1;
+        if (keysDown.has("w") || keysDown.has("arrowup")) ky += 1;
+        if (keysDown.has("s") || keysDown.has("arrowdown")) ky -= 1;
+        if (kx !== 0 || ky !== 0) {
+          state.usingKeyboard = true;
+          const kSpd = 2.45;
+          state.targetX = Math.max(-maxX, Math.min(maxX, state.paddleX + kx * kSpd * dt));
+          state.targetY = Math.max(-maxY, Math.min(maxY, state.paddleY + ky * kSpd * dt));
+        }
+        const follow = state.usingKeyboard ? 1.0 : Math.min(1, dt * 24);
+        state.paddleX += (state.targetX - state.paddleX) * follow;
+        state.paddleY += (state.targetY - state.paddleY) * follow;
+      }
+
+      state.paddleVx = (state.paddleX - prevPx) / Math.max(0.004, dt);
+      state.paddleVy = (state.paddleY - prevPy) / Math.max(0.004, dt);
+      paddleGroup.position.set(state.paddleX, state.paddleY, Z_NEAR);
+
+      // Wave clear timer
+      if (state.phase === "wave_clear") {
+        state.phaseTimer -= dt;
+        if (state.phaseTimer <= 0) {
+          buildWave(state.wave + 1);
+          prepareServe();
+        }
+      }
+
+      // Animate crystal bricks
+      for (const b of bricks) {
+        if (b.coreMesh) {
+          b.coreMesh.rotation.y = t * 2.6 + b.phase;
+          b.coreMesh.rotation.x = t * 1.9;
+        }
+        if (b.hitFlash > 0) {
+          b.hitFlash = Math.max(0, b.hitFlash - dt);
+          b.fillMat.emissiveIntensity = 0.24 + b.hitFlash * 3.5;
+        } else {
+          b.fillMat.emissiveIntensity =
+            b.kind === "emp"
+              ? 0.42 + Math.sin(t * 5 + b.phase) * 0.14
+              : b.kind === "armored"
+                ? 0.32
+                : 0.22;
+        }
+      }
+
+      // Animate rotating deflector rings
+      for (const d of deflectors) {
+        d.angle = (d.angle + d.speed * dt) % (Math.PI * 2);
+        d.group.rotation.z = d.angle;
+      }
+
+      // Animate & fire Boss Sentinel
+      if (boss) {
+        boss.movePhase += dt * (0.85 + state.wave * 0.04);
+        boss.x = Math.sin(boss.movePhase) * 0.44;
+        boss.y = Math.sin(boss.movePhase * 1.7) * 0.22;
+        boss.group.position.set(boss.x, boss.y, boss.z);
+        boss.core.rotation.y = t * 1.3;
+        boss.core.rotation.x = t * 0.8;
+        boss.wire.rotation.y = -t * 1.1;
+        boss.orbitRing.rotation.x = t * 1.6;
+        boss.orbitRing.rotation.y = t * 0.9;
+        if (boss.hitFlash > 0) {
+          boss.hitFlash = Math.max(0, boss.hitFlash - dt);
+          boss.coreMat.emissiveIntensity = 0.65 + boss.hitFlash * 5.0;
+        } else {
+          boss.coreMat.emissiveIntensity = 0.65;
+        }
+
+        if (state.phase === "playing") {
+          boss.fireTimer -= dt;
+          if (boss.fireTimer <= 0) {
+            boss.fireTimer = Math.max(1.5, 2.8 - state.wave * 0.12);
+            const mat = new T.MeshBasicMaterial({ color: 0xea546c });
+            const mesh = new T.Mesh(sharedBoltGeo, mat);
+            mesh.position.set(boss.x, boss.y, boss.z + 0.35);
+            worldGroup.add(mesh);
+            const dx = (state.paddleX - boss.x) * 0.32;
+            const dy = (state.paddleY - boss.y) * 0.32;
+            bossBolts.push({
+              mesh, mat,
+              x: boss.x, y: boss.y, z: boss.z + 0.35,
+              vx: dx, vy: dy, vz: 2.25,
+              reflected: false,
+            });
+            spawnShockwave(boss.x, boss.y, boss.z + 0.3, 0xea546c, 0.32, 0.22);
+          }
+        }
+      }
+
+      // Update Boss Bolts (dodgable OR parry-reflectable!)
+      for (let i = bossBolts.length - 1; i >= 0; i--) {
+        const bolt = bossBolts[i];
+        bolt.x += bolt.vx * dt;
+        bolt.y += bolt.vy * dt;
+        bolt.z += bolt.vz * dt;
+        bolt.mesh.position.set(bolt.x, bolt.y, bolt.z);
+        bolt.mesh.rotation.z += dt * 7;
+
+        if (!bolt.reflected && bolt.z >= Z_NEAR - 0.12 && bolt.z <= Z_NEAR + 0.14) {
+          const hitPaddle =
+            Math.abs(bolt.x - state.paddleX) <= state.paddleW * 0.56 &&
+            Math.abs(bolt.y - state.paddleY) <= state.paddleH * 0.56;
+          if (hitPaddle) {
+            if (state.parryActive > 0) {
+              // REFLECT STRAIGHT BACK AT BOSS!
+              bolt.reflected = true;
+              bolt.mat.color.setHex(0xf2b84b);
+              const tx = boss ? boss.x : 0;
+              const ty = boss ? boss.y : 0;
+              bolt.vx = (tx - bolt.x) * 1.45;
+              bolt.vy = (ty - bolt.y) * 1.45;
+              bolt.vz = -5.6;
+              AudioSynth.paddle(true);
+              spawnShockwave(bolt.x, bolt.y, Z_NEAR, 0xf2b84b, 0.45, 0.25);
+              holo.hud.showToast("BOLT REFLECTED! 3x DAMAGE");
+            } else {
+              // Blocked by shield drain
+              worldGroup.remove(bolt.mesh);
+              bolt.mat.dispose();
+              bossBolts.splice(i, 1);
+              state.combo = 0;
+              state.shake = 0.04;
+              AudioSynth.miss();
+              spawnShards(bolt.x, bolt.y, Z_NEAR, 0xea546c, 12, 2.2);
+              holo.hud.showToast("BOSS BOLT HIT · PARRY WITH SPACE/CLICK!");
+              syncHudCards();
+              continue;
+            }
+          }
+        } else if (bolt.reflected && boss && Math.abs(bolt.z - boss.z) < 0.35) {
+          const dx = bolt.x - boss.x, dy = bolt.y - boss.y;
+          if (dx * dx + dy * dy < (boss.radius + 0.14) ** 2) {
+            worldGroup.remove(bolt.mesh);
+            bolt.mat.dispose();
+            bossBolts.splice(i, 1);
+            damageBoss(3, bolt.x, bolt.y, bolt.z, true);
+            checkWaveCleared();
+            continue;
+          }
+        }
+
+        if (bolt.z > Z_NEAR + 0.35 || bolt.z < Z_FAR - 0.3) {
+          worldGroup.remove(bolt.mesh);
+          bolt.mat.dispose();
+          bossBolts.splice(i, 1);
+        }
+      }
+
+      // Update Catchable 3D Power-Up Capsules
+      for (let i = powerups.length - 1; i >= 0; i--) {
+        const p = powerups[i];
+        p.z += p.vz * dt;
+        p.group.position.set(p.x, p.y, p.z);
+        p.group.rotation.y += dt * 3.4;
+        p.group.rotation.x += dt * 1.9;
+
+        const caught =
+          p.z >= Z_NEAR - 0.16 &&
+          p.z <= Z_NEAR + 0.18 &&
+          Math.abs(p.x - state.paddleX) <= state.paddleW * 0.62 &&
+          Math.abs(p.y - state.paddleY) <= state.paddleH * 0.62;
+
+        if (caught) {
+          fxGroup.remove(p.group);
+          powerups.splice(i, 1);
+          AudioSynth.powerup();
+          spawnShockwave(p.x, p.y, Z_NEAR, p.color, 0.5, 0.3);
+          if (p.kind === "wide") {
+            state.wideTimer = 12.0;
+            holo.hud.showToast("POWER-UP: WIDE HOLO-PADDLE");
+          } else if (p.kind === "pierce") {
+            state.pierceTimer = 8.5;
+            holo.hud.showToast("POWER-UP: PLASMA PIERCER");
+          } else if (p.kind === "multi") {
+            holo.hud.showToast("POWER-UP: TRIPLE MULTI-ORB!");
+            const src = orbs[0];
+            if (src && orbs.length < 4) {
+              for (const sgn of [-1, 1]) {
+                if (orbs.length >= 4) break;
+                const clone = createOrb({
+                  x: src.x,
+                  y: src.y,
+                  z: src.z,
+                  vx: src.vx + sgn * 0.85,
+                  vy: src.vy + (Math.random() - 0.5) * 0.4,
+                  vz: src.vz < 0 ? src.vz : -BASE_ORB_SPEED,
+                  overdrive: src.overdrive,
+                });
+                clone.spinX = sgn * 0.6;
+              }
+            }
+          }
+          syncHudCards();
+          continue;
+        }
+        if (p.z > Z_NEAR + 0.35) {
+          fxGroup.remove(p.group);
+          powerups.splice(i, 1);
+        }
+      }
+
+      // Update Plasma Orbs (Magnus Curveball + Wall/Paddle/Crystal/Ring/Boss Collisions)
+      let primaryOrb = null;
+      for (let oi = orbs.length - 1; oi >= 0; oi--) {
+        const orb = orbs[oi];
+        if (!primaryOrb || orb.z > primaryOrb.z) primaryOrb = orb;
+
+        if (orb.tethered) {
+          orb.x = state.paddleX;
+          orb.y = state.paddleY;
+          orb.z = Z_NEAR - 0.16;
+          orb.group.position.set(orb.x, orb.y, orb.z);
+          orb.cage.rotation.y += dt * 2.2;
+          // Update aim sightline
+          const aPos = aimLine.geometry.attributes.position.array;
+          aPos[0] = orb.x; aPos[1] = orb.y; aPos[2] = orb.z;
+          aPos[3] = orb.x; aPos[4] = orb.y; aPos[5] = Z_FAR;
+          aimLine.geometry.attributes.position.needsUpdate = true;
+          continue;
+        }
+
+        // Apply 3D Magnus curveball spin acceleration
+        orb.vx += orb.spinX * MAGNUS_STRENGTH * dt;
+        orb.vy += orb.spinY * MAGNUS_STRENGTH * dt;
+        orb.spinX *= Math.exp(-0.55 * dt);
+        orb.spinY *= Math.exp(-0.55 * dt);
+
+        // Clamp lateral speed so angles stay playable
+        orb.vx = Math.max(-2.9, Math.min(2.9, orb.vx));
+        orb.vy = Math.max(-2.1, Math.min(2.1, orb.vy));
+
+        const prevZ = orb.z;
+        orb.x += orb.vx * dt;
+        orb.y += orb.vy * dt;
+        orb.z += orb.vz * dt;
+
+        // Tunnel side wall bounces
+        const limX = HALF_W - ORB_RADIUS;
+        const limY = HALF_H - ORB_RADIUS;
+        if (orb.x < -limX) {
+          orb.x = -limX;
+          orb.vx = Math.abs(orb.vx);
+          orb.spinX *= -0.5;
+          if (state.phase === "playing") AudioSynth.wall(-1);
+          spawnShockwave(-HALF_W, orb.y, orb.z, 0x4ec4e8, 0.22, 0.18);
+        } else if (orb.x > limX) {
+          orb.x = limX;
+          orb.vx = -Math.abs(orb.vx);
+          orb.spinX *= -0.5;
+          if (state.phase === "playing") AudioSynth.wall(1);
+          spawnShockwave(HALF_W, orb.y, orb.z, 0x4ec4e8, 0.22, 0.18);
+        }
+        if (orb.y < -limY) {
+          orb.y = -limY;
+          orb.vy = Math.abs(orb.vy);
+          orb.spinY *= -0.5;
+          if (state.phase === "playing") AudioSynth.wall(orb.x / HALF_W);
+        } else if (orb.y > limY) {
+          orb.y = limY;
+          orb.vy = -Math.abs(orb.vy);
+          orb.spinY *= -0.5;
+          if (state.phase === "playing") AudioSynth.wall(orb.x / HALF_W);
+        }
+
+        // Far back wall bounce
+        if (orb.z < Z_FAR + ORB_RADIUS) {
+          orb.z = Z_FAR + ORB_RADIUS;
+          orb.vz = Math.abs(orb.vz);
+          if (state.phase === "playing") AudioSynth.wall(0);
+          spawnShockwave(orb.x, orb.y, Z_FAR + 0.02, 0x4ec4e8, 0.30, 0.24);
+        }
+
+        // Rotating Deflector Ring collisions
+        for (const d of deflectors) {
+          if (Math.abs(orb.z - d.z) < ORB_RADIUS + 0.05) {
+            const dist = Math.hypot(orb.x, orb.y);
+            if (Math.abs(dist - d.radius) < ORB_RADIUS + 0.045) {
+              let a = Math.atan2(orb.y, orb.x) - d.angle;
+              a = ((a % (Math.PI * 2)) + Math.PI * 2) % (Math.PI * 2);
+              const hitArc = d.segments.some((s) => {
+                const rel = ((a - s.baseAngle) % (Math.PI * 2) + Math.PI * 2) % (Math.PI * 2);
+                return rel <= s.arcSpan;
+              });
+              if (hitArc && state.pierceTimer <= 0 && orb.pierceCharges <= 0) {
+                orb.vz = -orb.vz;
+                orb.z = d.z + (orb.vz > 0 ? ORB_RADIUS + 0.06 : -(ORB_RADIUS + 0.06));
+                if (state.phase === "playing") AudioSynth.brick(2, orb.x / HALF_W, true);
+                spawnShockwave(orb.x, orb.y, d.z, 0xf2b84b, 0.24, 0.2);
+              }
+            }
+          }
+        }
+
+        // Crystal Fortress Brick Collisions
+        for (let bi = bricks.length - 1; bi >= 0; bi--) {
+          const b = bricks[bi];
+          const dx = Math.abs(orb.x - b.x) - b.w * 0.5;
+          const dy = Math.abs(orb.y - b.y) - b.h * 0.5;
+          const dz = Math.abs(orb.z - b.z) - b.d * 0.5;
+          if (dx <= ORB_RADIUS && dy <= ORB_RADIUS && dz <= ORB_RADIUS) {
+            const pierce = state.pierceTimer > 0 || orb.pierceCharges > 0;
+            if (!pierce) {
+              // Reflect along shallowest penetration axis
+              if (dz >= dx && dz >= dy) {
+                orb.vz = orb.z < b.z ? -Math.abs(orb.vz) : Math.abs(orb.vz);
+              } else if (dx >= dy) {
+                orb.vx = orb.x < b.x ? -Math.abs(orb.vx) : Math.abs(orb.vx);
+              } else {
+                orb.vy = orb.y < b.y ? -Math.abs(orb.vy) : Math.abs(orb.vy);
+              }
+            } else if (orb.pierceCharges > 0) {
+              orb.pierceCharges -= 1;
+            }
+
+            if (state.phase === "title") {
+              // In attract mode, flash brick without destroying wave
+              b.hitFlash = 0.22;
+              spawnShockwave(b.x, b.y, b.z, b.color, 0.30, 0.24);
+            } else {
+              b.hp -= orb.overdrive || state.pierceTimer > 0 ? 2 : 1;
+              if (b.hp <= 0) {
+                shatterBrick(b, orb, false);
+                checkWaveCleared();
+              } else {
+                b.hitFlash = 0.22;
+                b.fillMat.color.setHex(0xe88a38);
+                b.fillMat.emissive.setHex(0xe88a38);
+                AudioSynth.brick(Math.max(1, state.combo), b.x / HALF_W, true);
+                spawnShards(orb.x, orb.y, orb.z, 0xf2b84b, 6, 1.8);
+              }
+            }
+            if (!pierce) break;
+          }
+        }
+
+        // Boss Sentinel Direct Hit
+        if (boss) {
+          const dx = orb.x - boss.x;
+          const dy = orb.y - boss.y;
+          const dz = orb.z - boss.z;
+          const rad = boss.radius + ORB_RADIUS;
+          if (dx * dx + dy * dy + dz * dz <= rad * rad) {
+            orb.vz = Math.abs(orb.vz);
+            orb.vx += dx * 2.2;
+            orb.vy += dy * 2.2;
+            const dmg = orb.overdrive || state.pierceTimer > 0 ? 2 : 1;
+            damageBoss(dmg, orb.x, orb.y, orb.z, false);
+            checkWaveCleared();
+          }
+        }
+
+        // Near Paddle Intercept & Magnus Curveball Spin Injection
+        if (orb.vz > 0 && prevZ <= Z_NEAR + 0.08 && orb.z >= Z_NEAR - ORB_RADIUS) {
+          const padTolX = state.paddleW * 0.56 + ORB_RADIUS * 0.65;
+          const padTolY = state.paddleH * 0.56 + ORB_RADIUS * 0.65;
+          const hit =
+            Math.abs(orb.x - state.paddleX) <= padTolX &&
+            Math.abs(orb.y - state.paddleY) <= padTolY;
+
+          if (hit) {
+            orb.z = Z_NEAR - ORB_RADIUS;
+            const isOverdrive = state.phase === "playing" && state.parryActive > 0;
+            const baseSpd = Math.min(
+              MAX_ORB_SPEED,
+              (BASE_ORB_SPEED + (state.wave - 1) * 0.20 + Math.min(0.95, state.combo * 0.035)) *
+                (isOverdrive ? 1.24 : 1.0)
+            );
+            const offX = (orb.x - state.paddleX) / Math.max(0.08, state.paddleW * 0.5);
+            const offY = (orb.y - state.paddleY) / Math.max(0.08, state.paddleH * 0.5);
+
+            orb.vz = -baseSpd;
+            orb.vx = offX * 1.45 + state.paddleVx * 0.28;
+            orb.vy = offY * 1.10 + state.paddleVy * 0.28;
+            orb.spinX = Math.max(-2.1, Math.min(2.1, state.paddleVx * 0.62));
+            orb.spinY = Math.max(-1.8, Math.min(1.8, state.paddleVy * 0.58));
+            orb.overdrive = isOverdrive;
+            orb.pierceCharges = isOverdrive ? 2 : 0;
+
+            if (state.phase === "playing") {
+              AudioSynth.paddle(isOverdrive);
+              if (isOverdrive) {
+                state.hitStop = 0.028;
+                state.shake = 0.032;
+                spawnShockwave(0, 0, Z_NEAR - 0.02, 0xf2b84b, 1.0, 0.45, true);
+                holo.hud.showToast("OVERDRIVE PARRY SMASH! 2x PIERCE");
+              } else {
+                spawnShockwave(orb.x, orb.y, Z_NEAR - 0.02, 0x55ead4, 0.34, 0.22);
+              }
+            }
+          } else if (orb.z > Z_NEAR + 0.24) {
+            if (state.phase === "title") {
+              // Attract demo bounces cleanly off near plane
+              orb.z = Z_NEAR - ORB_RADIUS;
+              orb.vz = -Math.abs(orb.vz);
+            } else {
+              removeOrb(orb);
+              if (orbs.length === 0 && state.phase === "playing") {
+                loseShield();
+              }
+              continue;
+            }
+          }
+        }
+
+        // Update Orb visuals & 3D ribbon trail
+        const orbHex =
+          state.pierceTimer > 0
+            ? 0xc97be8
+            : orb.overdrive
+              ? 0xf2b84b
+              : 0x55ead4;
+        orb.haloMat.color.setHex(orbHex);
+        orb.cageMat.color.setHex(orbHex);
+        orb.coreMat.color.setHex(orb.overdrive ? 0xfff5c4 : 0xe4fffb);
+        orb.group.position.set(orb.x, orb.y, orb.z);
+        orb.cage.rotation.y += (2.4 + orb.spinX * 6.5) * dt;
+        orb.cage.rotation.x += (1.7 - orb.spinY * 6.5) * dt;
+
+        // Shift trail vertices
+        const tp = orb.trailPos;
+        const tc = orb.trailCol;
+        const cTmp = new T.Color(orbHex);
+        for (let k = TRAIL_LEN - 1; k > 0; k--) {
+          tp[k * 3] = tp[(k - 1) * 3];
+          tp[k * 3 + 1] = tp[(k - 1) * 3 + 1];
+          tp[k * 3 + 2] = tp[(k - 1) * 3 + 2];
+        }
+        tp[0] = orb.x;
+        tp[1] = orb.y;
+        tp[2] = orb.z;
+        for (let k = 0; k < TRAIL_LEN; k++) {
+          const fade = Math.pow(1 - k / (TRAIL_LEN - 1), 1.6);
+          tc[k * 3] = cTmp.r * fade;
+          tc[k * 3 + 1] = cTmp.g * fade;
+          tc[k * 3 + 2] = cTmp.b * fade;
+        }
+        orb.trailGeo.attributes.position.needsUpdate = true;
+        orb.trailGeo.attributes.color.needsUpdate = true;
+      }
+
+      // Update Depth-Tracker Laser Ring & Projected Intercept Crosshair
+      if (primaryOrb) {
+        depthTracker.visible = true;
+        depthTracker.position.z = primaryOrb.z;
+        const nearFrac = Math.max(0, Math.min(1, (primaryOrb.z - Z_FAR) / (Z_NEAR - Z_FAR)));
+        const inParryZone = primaryOrb.z > 0.72 && primaryOrb.vz > 0;
+        depthTracker.material.color.setHex(
+          inParryZone ? 0xf2b84b : nearFrac > 0.5 ? 0x55ead4 : 0x4ec4e8
+        );
+        depthTracker.material.opacity = 0.45 + nearFrac * 0.52;
+
+        interceptGroup.visible = state.phase === "playing" && primaryOrb.vz > 0;
+        interceptGroup.position.x = primaryOrb.x;
+        interceptGroup.position.y = primaryOrb.y;
+        const scale = 0.45 + (1 - nearFrac) * 0.85;
+        interceptGroup.scale.setScalar(scale);
+        interceptRing.material.color.setHex(inParryZone ? 0xf2b84b : 0x55ead4);
+        interceptRing.material.opacity = 0.22 + nearFrac * 0.65;
+      } else {
+        depthTracker.visible = false;
+        interceptGroup.visible = false;
+      }
+
+      // Update 3D Shards
+      for (let i = shards.length - 1; i >= 0; i--) {
+        const s = shards[i];
+        s.age += dt;
+        if (s.age >= s.dur) {
+          fxGroup.remove(s.mesh);
+          s.mat.dispose();
+          shards.splice(i, 1);
+          continue;
+        }
+        s.mesh.position.x += s.vx * dt;
+        s.mesh.position.y += s.vy * dt;
+        s.mesh.position.z += s.vz * dt;
+        s.mesh.rotation.x += s.rx * dt;
+        s.mesh.rotation.y += s.ry * dt;
+        const rem = 1 - s.age / s.dur;
+        s.mat.opacity = rem * 0.92;
+        s.mesh.scale.setScalar(rem * 0.95);
+      }
+
+      // Update Expanding Shockwaves
+      for (let i = shockwaves.length - 1; i >= 0; i--) {
+        const w = shockwaves[i];
+        w.age += dt;
+        if (w.age >= w.dur) {
+          fxGroup.remove(w.mesh);
+          w.mesh.geometry.dispose();
+          w.mat.dispose();
+          shockwaves.splice(i, 1);
+          continue;
+        }
+        const u = w.age / w.dur;
+        if (w.isRect) {
+          w.mesh.position.z += w.vz * dt;
+        } else {
+          w.mesh.scale.setScalar(0.08 + u * w.maxRadius);
+        }
+        w.mat.opacity = (1 - u) * 0.95;
+      }
+    });
+  </script>
+</body>
+</html>

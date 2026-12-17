@@ -562,6 +562,9 @@ class VolumetricHolofact {
     this.bloomStrength = options.bloomStrength ?? 0.48;
     this.bloomRadius = options.bloomRadius ?? 0.32;
     this.bloomThreshold = options.bloomThreshold ?? 0.22;
+    this.gameMode = !!options.gameMode;
+    this.showHud = options.showHud ?? !this.gameMode;
+    this.pointerOrbit = options.pointerOrbit ?? !this.gameMode;
 
     this.stepIndex = 0;
     this.paused = false;
@@ -653,6 +656,7 @@ class VolumetricHolofact {
       title: this.title,
       steps: this.steps,
       mode: this.mode,
+      showBar: this.showHud,
       onAction: (act, val) => {
         if (act === "prev") this.prevStep();
         else if (act === "next") this.nextStep();
@@ -661,23 +665,26 @@ class VolumetricHolofact {
       },
     });
 
-    this._unbindKeys = bindHolofactKeys({
-      togglePause: () => this.togglePause(),
-      prevStep: () => this.prevStep(),
-      nextStep: () => this.nextStep(),
-      stepDepth: (delta) => this.setDepthGain(this.depthGain + delta),
-      recenter: () => this.recenter(),
-      cycleMode: () => this.setMode(cycleViewMode(this.mode)),
-      toggleHeadTrack: () => this.toggleHeadTrack(),
-      goToStep: (idx) => this.goToStep(idx),
-      close: () => {
-        if (!requestViewerClose(this.headTracker, this.rootEl)) {
-          this.hud.showToast("Press Esc inside holofact-view to close");
-        }
+    this._unbindKeys = bindHolofactKeys(
+      {
+        togglePause: () => this.togglePause(),
+        prevStep: () => this.prevStep(),
+        nextStep: () => this.nextStep(),
+        stepDepth: (delta) => this.setDepthGain(this.depthGain + delta),
+        recenter: () => this.recenter(),
+        cycleMode: () => this.setMode(cycleViewMode(this.mode)),
+        toggleHeadTrack: () => this.toggleHeadTrack(),
+        goToStep: (idx) => this.goToStep(idx),
+        close: () => {
+          if (!requestViewerClose(this.headTracker, this.rootEl)) {
+            this.hud.showToast("Press Esc inside holofact-view to close");
+          }
+        },
       },
-    });
+      { gameMode: this.gameMode }
+    );
 
-    this._unbindPointer = this._bindPointerOrbit();
+    this._unbindPointer = this.pointerOrbit ? this._bindPointerOrbit() : () => {};
     this._unbindCursor = attachIdleCursorHider(() => isStereoFullscreenMode(this.mode));
     this._onResize = () => this.resize();
     window.addEventListener("resize", this._onResize);
@@ -844,6 +851,27 @@ class VolumetricHolofact {
     this._renderH = Math.round(h * dpr);
     this._cssW = w;
     this._cssH = h;
+  }
+
+  /**
+   * Convert client pointer coordinates into eye-local normalized coordinates [-1, 1] x [-1, 1]
+   * (+Y up), seamlessly handling Full-SBS (Left or Right half), Top-Bottom, and Mono viewports.
+   */
+  eyeNormalizedPointer(clientX, clientY) {
+    const rect = this.renderer.domElement.getBoundingClientRect();
+    const w = Math.max(1, rect.width);
+    const h = Math.max(1, rect.height);
+    let u = (clientX - rect.left) / w;
+    let v = (clientY - rect.top) / h;
+    if (this.mode === "sbs") {
+      u = u >= 0.5 ? (u - 0.5) * 2 : u * 2;
+    } else if (this.mode === "tb") {
+      v = v >= 0.5 ? (v - 0.5) * 2 : v * 2;
+    }
+    return {
+      x: clamp(u * 2 - 1, -1, 1),
+      y: clamp(1 - v * 2, -1, 1),
+    };
   }
 
   addCard(opts = {}) {
