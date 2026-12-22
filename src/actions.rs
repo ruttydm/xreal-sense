@@ -329,6 +329,15 @@ impl AudioManager {
         let needle = cfg.xreal_sink_match.to_lowercase();
         let prev = self.previous_source.lock().unwrap().take();
 
+        // If the user switched to a headset / USB / Bluetooth mic while wearing the glasses,
+        // leave it alone (mirrors restore_sink_to_laptop).
+        if !current.is_empty()
+            && !current.to_lowercase().contains(&needle)
+            && is_protected_external_source(&current, &cfg.xreal_sink_match, &cfg.laptop_source)
+        {
+            return false;
+        }
+
         if !current.to_lowercase().contains(&needle) && prev.is_none() {
             return false;
         }
@@ -509,8 +518,7 @@ impl ParallaxManager {
     /// Restore Hyprland if a previous daemon exited unexpectedly while `floating_glass` was active.
     pub async fn cleanup_stale(&self) {
         if self.glass_marker.exists() {
-            let _ = fs::remove_file(&self.glass_marker);
-            let _ = run_cmd(&["hyprctl".into(), "reload".into()]).await;
+            restore_glass_from_marker(&self.glass_marker).await;
             eprintln!("xreal-sense: restored Hyprland decoration from stale floating_glass marker");
         }
     }
@@ -569,27 +577,90 @@ impl ParallaxManager {
     async fn sync_floating_glass(&self, want: bool) {
         let currently = *self.glass_owned.lock().unwrap();
         if want && !currently {
-            if run_cmd(&[
-                "hyprctl".into(),
-                "--batch".into(),
-                "keyword general:gaps_in 8; keyword general:gaps_out 18; keyword decoration:rounding 10; keyword decoration:inactive_opacity 0.90".into(),
-            ])
-            .await
-            {
+            // Snapshot the 4 options first so turning it off restores exactly these, with no
+            // full `hyprctl reload` (which flashes and drops runtime monitor overrides).
+            let restore = snapshot_glass_options().await;
+            // Write the marker before changing anything so a crash can still be undone.
+            let _ = fs::write(&self.glass_marker, restore.clone().unwrap_or_default());
+            if hypr_eval(GLASS_ON_LUA).await {
                 *self.glass_owned.lock().unwrap() = true;
-                let _ = fs::write(&self.glass_marker, format!("{}\n", std::process::id()));
                 eprintln!("xreal-sense: enabled floating_glass Hyprland boost");
+            } else {
+                let _ = fs::remove_file(&self.glass_marker);
             }
         } else if !want && (currently || self.glass_marker.exists()) {
             *self.glass_owned.lock().unwrap() = false;
-            if self.glass_marker.exists() {
-                let _ = fs::remove_file(&self.glass_marker);
-            }
-            if run_cmd(&["hyprctl".into(), "reload".into()]).await {
-                eprintln!("xreal-sense: restored Hyprland decoration (floating_glass off)");
-            }
+            restore_glass_from_marker(&self.glass_marker).await;
+            eprintln!("xreal-sense: restored Hyprland decoration (floating_glass off)");
         }
     }
+}
+
+const GLASS_ON_LUA: &str = "hl.config({ general = { gaps_in = 8, gaps_out = 18 }, decoration = { rounding = 10, inactive_opacity = 0.90 } })";
+
+async fn hypr_eval(lua: &str) -> bool {
+    run_cmd(&["hyprctl".into(), "eval".into(), lua.into()]).await
+}
+
+async fn cmd_stdout(argv: &[&str]) -> Option<String> {
+    let (prog, args) = argv.split_first()?;
+    let out = timeout(CMD_TIMEOUT, Command::new(prog).args(args).output())
+        .await
+        .ok()?
+        .ok()?;
+    out.status
+        .success()
+        .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+/// Lua literal for one `hyprctl getoption -j` result (`css` gaps, `int`, or `float`).
+pub fn glass_option_lua(json: &str) -> Option<String> {
+    let v: serde_json::Value = serde_json::from_str(json).ok()?;
+    if let Some(css) = v.get("css").and_then(|c| c.as_str()) {
+        let parts: Vec<&str> = css.split_whitespace().collect();
+        if !parts.is_empty() && parts.iter().all(|p| *p == parts[0]) && parts[0].parse::<f64>().is_ok() {
+            return Some(parts[0].to_string());
+        }
+        return Some(format!("{:?}", css));
+    }
+    if let Some(i) = v.get("int").and_then(|i| i.as_i64()) {
+        return Some(i.to_string());
+    }
+    if let Some(f) = v.get("float").and_then(|f| f.as_f64()) {
+        return Some(format!("{f}"));
+    }
+    None
+}
+
+/// Build the Lua that puts the 4 floating_glass options back to their current values.
+async fn snapshot_glass_options() -> Option<String> {
+    let mut vals = Vec::new();
+    for opt in [
+        "general:gaps_in",
+        "general:gaps_out",
+        "decoration:rounding",
+        "decoration:inactive_opacity",
+    ] {
+        let json = cmd_stdout(&["hyprctl", "getoption", opt, "-j"]).await?;
+        vals.push(glass_option_lua(&json)?);
+    }
+    Some(format!(
+        "hl.config({{ general = {{ gaps_in = {}, gaps_out = {} }}, decoration = {{ rounding = {}, inactive_opacity = {} }} }})",
+        vals[0], vals[1], vals[2], vals[3]
+    ))
+}
+
+/// Restore from the marker's saved Lua; fall back to a config reload for old/empty markers.
+async fn restore_glass_from_marker(marker: &std::path::Path) {
+    let saved = fs::read_to_string(marker).unwrap_or_default();
+    let _ = fs::remove_file(marker);
+    let lua = saved.trim();
+    if lua.starts_with("hl.config(") {
+        if hypr_eval(lua).await {
+            return;
+        }
+    }
+    let _ = run_cmd(&["hyprctl".into(), "reload".into()]).await;
 }
 
 impl Default for ParallaxManager {
@@ -698,7 +769,8 @@ pub async fn run_put_on_actions(
 /// (which `xreal connected` already handles on monitor plug-in).
 pub async fn run_initial_worn_actions(idle: &IdleManager, audio: &AudioManager) -> Vec<String> {
     let mut ran = Vec::new();
-    if idle.acquire().await {
+    // Same guard as put-on: never keep a locked session awake.
+    if !is_session_locked().await && idle.acquire().await {
         ran.push("idle_inhibit".to_string());
     }
     ran.extend(audio.route_to_glasses().await);
@@ -883,6 +955,26 @@ mod tests {
             xreal,
             laptop
         ));
+    }
+
+    #[test]
+    fn floating_glass_snapshot_values() {
+        assert_eq!(
+            glass_option_lua(r#"{"option": "general:gaps_in", "css": "5 5 5 5", "set": true }"#).as_deref(),
+            Some("5")
+        );
+        assert_eq!(
+            glass_option_lua(r#"{"option": "general:gaps_out", "css": "10 0 10 0", "set": true }"#).as_deref(),
+            Some("\"10 0 10 0\"")
+        );
+        assert_eq!(
+            glass_option_lua(r#"{"option": "decoration:rounding", "int": 0, "set": true }"#).as_deref(),
+            Some("0")
+        );
+        assert_eq!(
+            glass_option_lua(r#"{"option": "decoration:inactive_opacity", "float": 1.000000, "set": false }"#).as_deref(),
+            Some("1")
+        );
     }
 
     #[test]

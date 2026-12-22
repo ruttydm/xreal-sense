@@ -13,6 +13,11 @@ ApplicationWindow {
     color: backend.bgDark
 
     property int currentTab: initialTab
+    // Only the Telemetry tab shows live pose; everything else is fine at 2 Hz (worn changes
+    // arrive as events). A hidden / minimized window drops to 1 Hz.
+    readonly property int telemetryHz: !win.visible ? 1 : (currentTab === 3 ? 15 : 2)
+    onTelemetryHzChanged: backend.setTelemetryRate(telemetryHz)
+    Component.onCompleted: backend.setTelemetryRate(telemetryHz)
 
     readonly property bool hwInteractive: backend.hwConnected && backend.glassesControlEnabled
     readonly property string wornLabel: {
@@ -397,7 +402,7 @@ ApplicationWindow {
 
                         ToggleRow {
                             label: "UltraWide Mode (21:9)"
-                            description: "Switch between 16:9 (1920×1080@120) and 21:9 ultrawide (2560×1080@90). Briefly reconnects display (~2s)."
+                            description: "Switch between 16:10 (1920×1200@120) and 21:9 ultrawide (2560×1080@90). Briefly reconnects display (~2s)."
                             checked: backend.ultrawide
                             interactive: win.hwInteractive
                             onToggled: function(v) { backend.setGlasses("ultrawide", v ? "on" : "off") }
@@ -1143,9 +1148,12 @@ ApplicationWindow {
                                     property real p: backend.relPitch
                                     property real r: backend.relRoll
                                     property real yDeg: backend.relYaw
-                                    onPChanged: requestPaint()
-                                    onRChanged: requestPaint()
-                                    onYDegChanged: requestPaint()
+                                    // Skip repaints while this tab (or the window) isn't on screen.
+                                    readonly property bool live: visible && win.currentTab === 3
+                                    onPChanged: if (live) requestPaint()
+                                    onRChanged: if (live) requestPaint()
+                                    onYDegChanged: if (live) requestPaint()
+                                    onLiveChanged: if (live) requestPaint()
 
                                     onPaint: {
                                         var ctx = getContext("2d")

@@ -442,6 +442,13 @@ async fn cmd_config(
         Some(ConfigCmd::Set { key, value }) => {
             cfg.set_key(&key, &value)?;
             cfg.save(cfg_path)?;
+            // The config no longer matches the applied profile, so stop marking it active.
+            let store_path = ProfileStore::default_path();
+            if let Ok(mut store) = ProfileStore::load(&store_path) {
+                if store.active.take().is_some() {
+                    let _ = store.save(&store_path);
+                }
+            }
             let reloaded = try_notify_daemon(sock_path, "reload_config").await;
             let out = serde_json::json!({
                 "ok": true,
@@ -464,10 +471,7 @@ fn brightness_to_pct(level: u8, max_level: u8) -> u8 {
 
 async fn show_brightness_osd(level: u8, max_level: u8) {
     let pct = brightness_to_pct(level, max_level);
-    let _ = tokio::process::Command::new("omarchy")
-        .args(["osd", "-i", "brightness", "-p", &pct.to_string()])
-        .status()
-        .await;
+    spawn_detached("omarchy", &["osd", "-i", "brightness", "-p", &pct.to_string()]);
 }
 
 async fn show_dimmer_osd(mode: DimmerMode) {
@@ -476,10 +480,17 @@ async fn show_dimmer_osd(mode: DimmerMode) {
         DimmerMode::Shade => ("XREAL Dimmer: Shade", "67"),
         DimmerMode::Theater => ("XREAL Dimmer: Theater", "100"),
     };
-    let _ = tokio::process::Command::new("omarchy")
-        .args(["osd", "-i", "brightness", "-m", label, "-p", pct])
-        .status()
-        .await;
+    spawn_detached("omarchy", &["osd", "-i", "brightness", "-m", label, "-p", pct]);
+}
+
+/// Start a helper without waiting for it, so OSD rendering never blocks the next key repeat.
+fn spawn_detached(prog: &str, args: &[&str]) {
+    let _ = std::process::Command::new(prog)
+        .args(args)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn();
 }
 
 struct CtrlLock(Option<std::fs::File>);
@@ -498,6 +509,26 @@ impl Drop for CtrlLock {
 /// Serialize concurrent hardware step commands (e.g. holding down a keyboard brightness key)
 /// so rapid key repeats step cleanly without racing on read-modify-write.
 fn acquire_ctrl_lock() -> CtrlLock {
+    open_ctrl_lock(libc::LOCK_EX).unwrap_or(CtrlLock(None))
+}
+
+/// For key-repeat steps: wait briefly for the lock, otherwise drop this repeat. A held key then
+/// coalesces into the steps the glasses can actually keep up with instead of a backlog that
+/// keeps stepping after the key is released.
+fn try_ctrl_lock(wait: std::time::Duration) -> Option<CtrlLock> {
+    let deadline = std::time::Instant::now() + wait;
+    loop {
+        if let Some(l) = open_ctrl_lock(libc::LOCK_EX | libc::LOCK_NB) {
+            return Some(l);
+        }
+        if std::time::Instant::now() >= deadline {
+            return None;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(15));
+    }
+}
+
+fn open_ctrl_lock(op: libc::c_int) -> Option<CtrlLock> {
     use std::os::unix::io::AsRawFd;
     let dir = std::env::var("XDG_RUNTIME_DIR")
         .ok()
@@ -511,12 +542,14 @@ fn acquire_ctrl_lock() -> CtrlLock {
         .truncate(false)
         .open(path)
     {
-        unsafe {
-            libc::flock(file.as_raw_fd(), libc::LOCK_EX);
+        let rc = unsafe { libc::flock(file.as_raw_fd(), op) };
+        if rc != 0 {
+            return None;
         }
-        return CtrlLock(Some(file));
+        return Some(CtrlLock(Some(file)));
     }
-    CtrlLock(None)
+    // Can't open the lock file at all: run unserialized rather than refuse to work.
+    Some(CtrlLock(None))
 }
 
 fn parse_bool_arg(val: &str) -> Result<bool, String> {
@@ -534,6 +567,7 @@ async fn cmd_glasses(
 ) -> Result<(), String> {
     match action {
         GlassesCmd::Status { human, pretty } => {
+            let _lock = acquire_ctrl_lock();
             let state = match GlassesControlClient::connect_discovered().await {
                 Ok(mut client) => client.query_state().await,
                 Err(_) => GlassesState::default(),
@@ -608,8 +642,22 @@ async fn cmd_glasses(
                 }
             };
 
-            let mut client = GlassesControlClient::connect_discovered().await?;
-            client.execute(cmd).await?;
+            // Right after an ultrawide / 3D switch the glasses answer "busy" (status 5001) for
+            // ~5 s. Retry mode switches through that window instead of failing.
+            let is_mode_switch = matches!(cmd, GlassesCommand::Mode3d(_) | GlassesCommand::UltraWide(_));
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(12);
+            loop {
+                let mut client = GlassesControlClient::connect_discovered().await?;
+                match client.execute(cmd).await {
+                    Ok(_) => break,
+                    Err(e) if is_mode_switch && e.contains("5001") && std::time::Instant::now() < deadline => {
+                        drop(client);
+                        tokio::time::sleep(std::time::Duration::from_millis(700)).await;
+                    }
+                    Err(e) => return Err(e),
+                }
+            }
+            drop(_lock);
             if osd {
                 match cmd {
                     GlassesCommand::Brightness(v) => show_brightness_osd(v, 9).await,
@@ -636,7 +684,11 @@ async fn cmd_glasses(
                         .into(),
                 );
             }
-            let _lock = acquire_ctrl_lock();
+            let Some(_lock) = try_ctrl_lock(std::time::Duration::from_millis(120)) else {
+                // Another step is still talking to the glasses: skip this key repeat.
+                println!("{}", serde_json::json!({ "ok": true, "skipped": "busy" }));
+                return Ok(());
+            };
             let key = setting.trim().to_ascii_lowercase();
             let dir = direction.trim().to_ascii_lowercase();
             let mut client = GlassesControlClient::connect_discovered().await?;
@@ -716,8 +768,11 @@ async fn cmd_glasses(
                         .into(),
                 );
             }
+            let lock = acquire_ctrl_lock();
             let mut client = GlassesControlClient::connect_discovered().await?;
             client.execute(GlassesCommand::Recenter).await?;
+            drop(client);
+            drop(lock);
             let daemon_ok = try_notify_daemon(sock_path, "recenter").await;
             let out = serde_json::json!({
                 "ok": true,
@@ -764,7 +819,7 @@ async fn cmd_profile(
                         chips.push(d.as_str().to_string());
                     }
                     if let Some(uw) = p.ultrawide {
-                        chips.push(if uw { "21:9".into() } else { "16:9".into() });
+                        chips.push(if uw { "21:9".into() } else { "16:10".into() });
                     }
                     if let Some(st) = p.stabilizer {
                         chips.push(if st { "stab on".into() } else { "stab off".into() });

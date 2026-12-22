@@ -882,10 +882,17 @@ hl.dispatch(hl.dsp.focus({ window = "${target}" }))`.trim());
 
       // Trigger mode-3d off WHILE the faded-to-black fullscreen Chrome window still masks DP-1!
       this.log("Restoring XREAL 1S to 2D (1920x1200@120Hz)...");
-      for (let attempt = 1; attempt <= 5; attempt++) {
-        const r = await this.runCmd("xreal-sense", ["glasses", "set", "mode-3d", "off"], 4000);
-        if (r.ok) break;
+      // The CLI itself retries through the glasses' ~5 s "busy" window after a mode switch;
+      // keep a few outer attempts for TCP hiccups while the USB network re-enumerates.
+      let mode3dOff = false;
+      for (let attempt = 1; attempt <= 4; attempt++) {
+        const r = await this.runCmd("xreal-sense", ["glasses", "set", "mode-3d", "off"], 15000);
+        if (r.ok) { mode3dOff = true; break; }
+        this.log(`mode-3d off attempt ${attempt} failed: ${(r.stderr || "").trim().split("\n")[0]}`);
         await this.sleep(1000);
+      }
+      if (!mode3dOff) {
+        this.log("ERROR: glasses did not accept mode-3d off; run `xreal-sense glasses set mode-3d off`.");
       }
 
       // Wait briefly for DP-1 to drop (or max 400ms), then kill Chrome while glasses are dark

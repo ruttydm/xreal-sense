@@ -41,7 +41,8 @@ Backend::Backend(QObject *parent) : QObject(parent) {
     connect(&m_socket, &QLocalSocket::connected, this, [this]() {
         m_daemonConnected = true;
         m_sockBuf.clear();
-        m_socket.write("{\"cmd\":\"subscribe\",\"rate_hz\":15,\"events_only\":false}\n");
+        m_socket.write(QStringLiteral("{\"cmd\":\"subscribe\",\"rate_hz\":%1,\"events_only\":false}\n")
+                           .arg(m_telemetryHz).toUtf8());
         emit telemetryChanged();
     });
     connect(&m_socket, &QLocalSocket::disconnected, this, [this]() {
@@ -112,6 +113,12 @@ Backend::Backend(QObject *parent) : QObject(parent) {
                 const QString kind = m_currentCmd.refreshKind;
                 if (kind == QStringLiteral("all")) {
                     refreshAll();
+                    // Ultrawide / 3D / profile switches re-plug DisplayPort for ~2 s, so the read
+                    // above can still see the old mode: read the display and glasses again after.
+                    QTimer::singleShot(2800, this, [this]() {
+                        refreshGlasses();
+                        refreshDisplay();
+                    });
                 } else if (kind == QStringLiteral("glasses")) {
                     refreshGlasses();
                 } else if (kind == QStringLiteral("config")) {
@@ -449,7 +456,7 @@ void Backend::parseProfilesJson(const QByteArray &data) {
             chips << (ct == 4 ? QStringLiteral("Std Color") : QStringLiteral("Color %1%2").arg(ct > 4 ? "+" : "").arg(ct - 4));
         }
         if (p.contains(QStringLiteral("ultrawide"))) {
-            chips << (p.value(QStringLiteral("ultrawide")).toBool() ? QStringLiteral("UltraWide 21:9") : QStringLiteral("16:9"));
+            chips << (p.value(QStringLiteral("ultrawide")).toBool() ? QStringLiteral("UltraWide 21:9") : QStringLiteral("16:10"));
         }
         if (p.contains(QStringLiteral("stabilizer"))) {
             chips << (p.value(QStringLiteral("stabilizer")).toBool() ? QStringLiteral("Stabilizer On") : QStringLiteral("Stabilizer Off"));
@@ -697,4 +704,16 @@ void Backend::showToast(const QString &text, bool isError) {
     m_toastIsError = isError;
     emit uiChanged();
     m_toastTimer.start();
+}
+
+void Backend::setTelemetryRate(int hz) {
+    hz = qBound(1, hz, 60);
+    if (hz == m_telemetryHz) {
+        return;
+    }
+    m_telemetryHz = hz;
+    if (m_socket.state() == QLocalSocket::ConnectedState) {
+        m_socket.write(QStringLiteral("{\"cmd\":\"subscribe\",\"rate_hz\":%1,\"events_only\":false}\n")
+                           .arg(m_telemetryHz).toUtf8());
+    }
 }
