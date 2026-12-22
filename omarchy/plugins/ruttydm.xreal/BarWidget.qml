@@ -206,10 +206,11 @@ Panel {
     }
   }
 
-  // Mode changes made from the glasses' own menu don't change the monitor
-  // count; a slow poll while connected (faster while the panel is open) catches them.
+  // A mode change from the glasses' own menu re-plugs DisplayPort, which the monitor-count
+  // hook above already catches, and worn state is pushed by senseWatchProc. So this poll is
+  // only a safety net: slow while closed, quicker while the panel is open.
   Timer {
-    interval: root.opened ? 2500 : 5000
+    interval: root.opened ? 3000 : 30000
     running: root.connected
     repeat: true
     onTriggered: root.refresh()
@@ -276,7 +277,11 @@ Panel {
     property string lastRefresh: "glasses"
     function next() {
       if (queue.length === 0) {
-        if (lastRefresh === "all") root.refreshOpenData()
+        if (lastRefresh === "all") {
+          root.refreshOpenData()
+          // Ultrawide / 3D / profile switches re-plug DisplayPort for ~2 s: read again after.
+          replugRefresh.restart()
+        }
         else if (lastRefresh === "cfg") root.refreshSenseCfg()
         else root.refreshGlasses()
         return
@@ -289,12 +294,27 @@ Panel {
     onExited: next()
   }
 
+  Timer {
+    id: replugRefresh
+    interval: 2800
+    onTriggered: root.refreshOpenData()
+  }
+
+  // Restart the event watcher if it exits while the glasses are still connected
+  // (e.g. `xreal-sense.service` restarted), otherwise live worn updates stop for good.
+  Timer {
+    id: watchRetry
+    interval: 1500
+    onTriggered: if (root.connected && !senseWatchProc.running) senseWatchProc.running = true
+  }
+
   // Subscribe to xreal-sense discrete events while connected so worn state
   // updates immediately in the panel and tooltip instead of waiting for a poll.
   Process {
     id: senseWatchProc
     running: root.connected
     command: ["xreal-sense", "watch", "--events-only"]
+    onExited: if (root.connected) watchRetry.restart()
     stdout: SplitParser {
       onRead: function(line) {
         var msg

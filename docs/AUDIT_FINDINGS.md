@@ -2,7 +2,7 @@
 
 - **Date:** 2026-12-16
 - **Scope:** `~/.local/bin/xreal`, `~/.config/omarchy/plugins/ruttydm.xreal/BarWidget.qml`, `~/.config/hypr/{monitors,bindings}.lua`, `xreal-sense` daemon/CLI, `xreal-panel`, and `xreal-parallax`.
-- **Status:** Read-only audit (none of the items below have been modified yet; only the `highrr` → `highres` `1920×1200@120Hz` display fix in `~/.config/hypr/monitors.lua` and `~/.local/bin/xreal` was applied prior to this audit).
+- **Status:** Resolved 2026-12-22 (GIN-5635), except the `GDK_SCALE=2` note in 4.4, which only applies to the Asahi MacBook (the ThinkPad sets `GDK_SCALE=1`). Fixes: #1 `xreal connected` (earlier), #2 watcher restarts after 1.5 s, #3 parallax not running by default, #4 panel streams 15 Hz only on the Telemetry tab (idle ~1.4% CPU, was ~14%), #5 widget polls every 30 s closed / 3 s open, #6 profiles wait for the glasses' output to return and the widget and panel re-read after ~2.8 s, #7 key-repeat steps coalesce, OSD is detached, every port-52999 command takes the lock, #8 floating_glass snapshots and restores its 4 options via `hyprctl eval` (Lua Hyprland has no `keyword`), #9 lock guard, #10 mic guard, #11 16:10 labels, #12 profiles save the 3 missing settings and `config set` clears the active marker. Also: mode switches retry through the glasses' ~5 s "busy" (5001) window.
 
 ---
 

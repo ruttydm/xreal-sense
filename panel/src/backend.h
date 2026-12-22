@@ -256,6 +256,8 @@ public:
     Q_INVOKABLE void setGlasses(const QString &setting, const QString &value);
     Q_INVOKABLE void recenter();
     Q_INVOKABLE void recalibrate();
+    // Telemetry stream rate: 15 Hz only while something live (Telemetry tab) is on screen.
+    Q_INVOKABLE void setTelemetryRate(int hz);
     Q_INVOKABLE void setConfig(const QString &key, const QString &value);
     Q_INVOKABLE void setDisplay(const QStringList &args);
 
@@ -323,6 +325,7 @@ private:
     double m_relRoll = 0.0;
     double m_imuTempC = 0.0;
     bool m_calibrated = false;
+    int m_telemetryHz = 2;
     double m_gyroRms = 0.0;
     double m_rawGyroRms = 0.0;
     double m_accelStd = 0.0;

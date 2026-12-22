@@ -87,6 +87,12 @@ pub struct Profile {
     pub parallax_animate: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub parallax_animation_speed: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub parallax_invert: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub audio_switch_mic: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub laptop_screen_off_if_auto: Option<bool>,
 }
 
 impl ProfileStore {
@@ -180,6 +186,9 @@ pub async fn capture_live_profile(
         parallax_floating_glass: Some(cfg.parallax.floating_glass),
         parallax_animate: Some(cfg.parallax.animate),
         parallax_animation_speed: Some(cfg.parallax.animation_speed),
+        parallax_invert: Some(cfg.parallax.invert),
+        audio_switch_mic: Some(cfg.audio.switch_mic),
+        laptop_screen_off_if_auto: Some(cfg.actions.on_put_on.laptop_screen_off_if_auto),
     }
 }
 
@@ -191,6 +200,7 @@ pub async fn apply_profile(
     cfg_path: &Path,
 ) -> Result<Vec<String>, String> {
     let mut applied = Vec::new();
+    let glasses_width_before = glasses_output_width().await;
 
     // 1. Hardware settings over port 52999 (diffed against live state so unchanged settings are skipped).
     let has_hw = profile.brightness.is_some()
@@ -202,6 +212,7 @@ pub async fn apply_profile(
         || profile.auto_shutdown.is_some()
         || profile.proximity_sleep.is_some();
 
+    let mut replugged = false;
     if has_hw && cfg.glasses_control.enabled {
         if let Ok(mut client) = GlassesControlClient::connect_discovered().await {
             let live = client.query_state().await;
@@ -247,15 +258,23 @@ pub async fn apply_profile(
                 if live.ultrawide != Some(v) {
                     client.execute(GlassesCommand::UltraWide(v)).await?;
                     applied.push(format!("ultrawide={v}"));
+                    replugged = true;
                 }
             }
             if let Some(v) = profile.mode_3d {
                 if live.mode_3d != Some(v) {
                     client.execute(GlassesCommand::Mode3d(v)).await?;
                     applied.push(format!("mode_3d={v}"));
+                    replugged = true;
                 }
             }
         }
+    }
+
+    // Ultrawide / 3D re-plug DisplayPort for ~2 s. Host display commands sent meanwhile no-op,
+    // so wait for the glasses' output to come back in its new mode first.
+    if replugged {
+        wait_for_glasses_display(glasses_width_before).await;
     }
 
     // 2. Host display settings via `~/.local/bin/xreal` (diffed against current state).
@@ -355,12 +374,57 @@ pub async fn apply_profile(
         cfg.parallax.animation_speed = v.clamp(0.1, 2.0);
         cfg_changed = true;
     }
+    if let Some(v) = profile.parallax_invert {
+        cfg.parallax.invert = v;
+        cfg_changed = true;
+    }
+    if let Some(v) = profile.audio_switch_mic {
+        cfg.audio.switch_mic = v;
+        cfg_changed = true;
+    }
+    if let Some(v) = profile.laptop_screen_off_if_auto {
+        cfg.actions.on_put_on.laptop_screen_off_if_auto = v;
+        cfg_changed = true;
+    }
     if cfg_changed {
         cfg.save(cfg_path)?;
         applied.push("config".to_string());
     }
 
     Ok(applied)
+}
+
+/// Width of the XREAL output in Hyprland, if it is connected.
+pub async fn glasses_output_width() -> Option<u64> {
+    let out = Command::new("hyprctl").args(["monitors", "-j"]).output().await.ok()?;
+    let mons: serde_json::Value = serde_json::from_slice(&out.stdout).ok()?;
+    mons.as_array()?
+        .iter()
+        .find(|m| {
+            m.get("description")
+                .and_then(|d| d.as_str())
+                .map(|d| {
+                    let d = d.to_ascii_lowercase();
+                    d.contains("xreal") || d.contains("nreal")
+                })
+                .unwrap_or(false)
+        })
+        .and_then(|m| m.get("width")?.as_u64())
+}
+
+/// After an ultrawide / 3D switch: wait (max ~6 s) until the glasses' output is back with a new
+/// width, then let it settle so `xreal scale` / `rate` act on the new mode.
+pub async fn wait_for_glasses_display(before: Option<u64>) {
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(6);
+    while tokio::time::Instant::now() < deadline {
+        tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+        if let Some(w) = glasses_output_width().await {
+            if before.map_or(true, |b| b != w) {
+                break;
+            }
+        }
+    }
+    tokio::time::sleep(std::time::Duration::from_millis(400)).await;
 }
 
 fn omarchy_state_dir() -> PathBuf {
