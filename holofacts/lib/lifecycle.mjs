@@ -505,6 +505,8 @@ ${ruleLine}`.trim();
     const hyprSbsActive = detectGate3Active(monitors, glasses);
     const laptopWasOff = !monitors.some((m) => m.name === "eDP-1" && !m.disabled);
     const savedScale = Number(dp.scale) || 1.25;
+    // Keep the user's arrangement (e.g. glasses stacked above the laptop) for the 2D restore.
+    const savedPosition = Number.isFinite(Number(dp.x)) && Number.isFinite(Number(dp.y)) ? `${dp.x}x${dp.y}` : null;
     const savedWorkspaceId = Number(dp.activeWorkspace?.id) || null;
     const savedDimmer = glasses?.dimmer || null;
     const dpName = dp.name || "DP-1";
@@ -528,6 +530,7 @@ ${ruleLine}`.trim();
         restore2d: false,
         mode3dSwitched: false,
         savedScale,
+        savedPosition,
         savedWorkspaceId,
         savedDimmer,
         dimmerChanged: false,
@@ -565,6 +568,7 @@ ${ruleLine}`.trim();
       restore2d: false,
       mode3dSwitched: false,
       savedScale,
+      savedPosition,
       savedWorkspaceId,
       savedDimmer,
       dimmerChanged: false,
@@ -911,10 +915,25 @@ hl.dispatch(hl.dsp.focus({ window = "${target}" }))`.trim());
         await this.runCmd("xreal-sense", ["glasses", "set", "dimmer", st.savedDimmer], 4000);
       }
 
+      // Some hosts (ThinkPad / Intel) keep the DP link up after `mode-3d off`, so Hyprland holds the
+      // forced 3840x1080 mode and the output never re-appears below 3840 wide. If the glasses are still
+      // there and report 2D, drop the forced SBS mode ourselves instead of treating it as an unplug.
+      if (!returned2d) {
+        const cur = findXrealMonitor(await this.getMonitors());
+        const gs = await this.runCmd("xreal-sense", ["glasses", "status"], 4000);
+        let hw2d = false;
+        try { hw2d = gs.ok && JSON.parse(gs.stdout).mode_3d === false; } catch {}
+        if (cur && Number(cur.width) > 0 && hw2d) {
+          this.log("Glasses report 2D but the link kept 3840x1080; forcing the 2D mode.");
+          returned2d = true;
+        }
+      }
+
       if (returned2d) {
         const scale = Number(st.savedScale) || 1.25;
+        const position = st.savedPosition || "auto-right";
         await this.hyprEval(
-          `hl.monitor({ output = "${st.dpName}", mode = "highres", position = "auto-right", scale = ${scale} })`
+          `hl.monitor({ output = "${st.dpName}", mode = "highres", position = "${position}", scale = ${scale} })`
         );
         await this.removeHoldOutput();
         await this.sleep(60);
