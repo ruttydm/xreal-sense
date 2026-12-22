@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "id": "ruttydm.xreal",
+  "name": "XREAL glasses",
+  "version": "1.0.0",
+  "author": "ruttydm",
+  "description": "Shows the XREAL glasses' mode while they are plugged in, applies the glasses profile automatically, and offers laptop screen, mirror, scale and refresh controls.",
+  "kinds": ["bar-widget"],
+  "entryPoints": { "barWidget": "BarWidget.qml" },
+  "barWidget": {
+    "displayName": "XREAL glasses",
+    "description": "Hidden until XREAL glasses are connected. Click for laptop screen, mirroring, scale and refresh; right-click toggles the laptop screen.",
+    "category": "System",
+    "allowMultiple": false,
+    "defaultSection": "right"
+  }
+}

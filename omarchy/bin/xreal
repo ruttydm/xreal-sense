@@ -1,0 +1,212 @@
+#!/bin/bash
+# XREAL glasses helper for Omarchy/Hyprland. Used by the ruttydm.xreal bar widget.
+#
+#   xreal status            JSON: connected, output, mode, aspect, scale, laptop, mirror, auto
+#   xreal connected         run the auto profile (called by the widget when glasses appear)
+#   xreal disconnected      bring the laptop screen back (called when they disappear)
+#   xreal laptop on|off|toggle
+#   xreal mirror on|off|toggle
+#   xreal scale 1|1.25|1.333|1.5|1.6|2   saved, survives reloads and replugs
+#   xreal rate max|<hz>     saved; max follows whatever the mode offers (120 Hz in 16:10)
+#   xreal reapply           re-apply the saved rate after a mode change
+#   xreal auto on|off|toggle   whether plugging in switches the laptop screen off
+#   xreal laptop-auto on|off|toggle   (alias of auto)
+
+set -euo pipefail
+
+STATE="${XDG_STATE_HOME:-$HOME/.local/state}/xreal"
+mkdir -p "$STATE"
+
+glasses_json() {
+  hyprctl monitors -j 2>/dev/null | jq -c 'first(.[] | select(.description | test("XREAL|Nreal"; "i"))) // empty'
+}
+
+rate_pref() { cat "$STATE/rate" 2>/dev/null || echo max; }
+
+auto_enabled() { [[ $(cat "$STATE/auto" 2>/dev/null || echo on) == on ]]; }
+
+notify() { omarchy-notification-send -g 󰊪 "$1" ${2:+"$2"} >/dev/null 2>&1 || true; }
+
+aspect_of() {
+  awk -v w="$1" -v h="$2" 'BEGIN {
+    r = w / h
+    split("16:10 1.6 16:9 1.7778 21:9 2.3704 24:10 2.4 32:9 3.5556 32:10 3.2", a, " ")
+    best = ""; d = 99
+    for (i = 1; i < 12; i += 2) { x = r - a[i+1]; if (x < 0) x = -x; if (x < d) { d = x; best = a[i] } }
+    print (d < 0.06 ? best : sprintf("%.2f:1", r))
+  }'
+}
+
+toggle_state() { omarchy-hyprland-toggle-enabled "$1" && echo on || echo off; }
+
+session_locked() { omarchy-hyprland-session-locked >/dev/null 2>&1; }
+
+usb_glasses_present() { grep -qis '^3318$' /sys/bus/usb/devices/*/idVendor 2>/dev/null; }
+
+holofact_active() {
+  local sf="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/holofact-view.state.json"
+  [[ -f $sf ]] || return 1
+  local hpid
+  hpid=$(jq -r '.pid // empty' "$sf" 2>/dev/null || true)
+  [[ -n $hpid && $hpid =~ ^[0-9]+$ ]] && kill -0 "$hpid" 2>/dev/null
+}
+
+sense_status() {
+  if command -v xreal-sense >/dev/null 2>&1; then
+    timeout 0.5 xreal-sense status 2>/dev/null || true
+  fi
+}
+
+status() {
+  local g s
+  g=$(glasses_json)
+  s=$(sense_status)
+  local laptop mirror auto worn worn_source locked usb
+  laptop=$([[ $(toggle_state internal-monitor-disable) == on ]] && echo off || echo on)
+  mirror=$(toggle_state internal-monitor-mirror)
+  auto=$(auto_enabled && echo on || echo off)
+  locked=$(session_locked && echo true || echo false)
+  usb=$(usb_glasses_present && echo true || echo false)
+  if [[ -n $s ]]; then
+    worn=$(jq -r '.worn.state // "unknown"' <<<"$s" 2>/dev/null || echo unknown)
+    worn_source=$(jq -r '.worn.source // "none"' <<<"$s" 2>/dev/null || echo none)
+  else
+    worn="offline"
+    worn_source="none"
+  fi
+  if [[ -z $g ]]; then
+    jq -nc --arg laptop "$laptop" --arg mirror "$mirror" --arg auto "$auto" \
+      --arg worn "$worn" --arg wornSource "$worn_source" \
+      --argjson locked "$locked" --argjson usb "$usb" \
+      '{connected:false, laptop:$laptop, mirror:$mirror, auto:$auto, worn:$worn, wornSource:$wornSource, locked:$locked, usb:$usb}'
+    return
+  fi
+  local w h
+  w=$(jq -r .width <<<"$g"); h=$(jq -r .height <<<"$g")
+  jq -c --arg aspect "$(aspect_of "$w" "$h")" --arg laptop "$laptop" --arg mirror "$mirror" --arg auto "$auto" \
+    --arg ratePref "$(rate_pref)" --arg worn "$worn" --arg wornSource "$worn_source" \
+    --argjson locked "$locked" --argjson usb "$usb" '
+    "\(.width)x\(.height)@" as $p | {
+      connected: true, output: .name, model: .description,
+      width, height, refresh: (.refreshRate | round), scale,
+      logical: "\((.width / .scale) | round)x\((.height / .scale) | round)",
+      modes: .availableModes, aspect: $aspect, laptop: $laptop, mirror: $mirror, auto: $auto,
+      ratePref: $ratePref, worn: $worn, wornSource: $wornSource, locked: $locked, usb: $usb,
+      rates: ([.availableModes[] | select(startswith($p)) | ltrimstr($p) | rtrimstr("Hz") | tonumber | round] | unique | reverse),
+      allRates: ([.availableModes[] | capture("@(?<r>[0-9.]+)Hz").r | tonumber | round] | unique | reverse)
+    }' <<<"$g"
+}
+
+apply_monitor() { # output mode scale
+  # Keep the glasses where monitors.lua (or the user) put them, e.g. stacked above the laptop.
+  local pos
+  pos=$(hyprctl monitors -j 2>/dev/null | jq -r --arg o "$1" 'first(.[] | select(.name == $o) | "\(.x)x\(.y)") // "auto-right"')
+  hyprctl eval "hl.monitor({ output = \"$1\", mode = \"$2\", position = \"${pos:-auto-right}\", scale = $3 })" >/dev/null
+}
+
+case "${1:-status}" in
+  status) status ;;
+
+  connected)
+    # Never alter display power or steal focus while locked (Asahi apple-dcp re-asserts HPD on DPMS wake)
+    # or while holofact-view is orchestrating a 3D SBS DisplayPort mode transition.
+    session_locked && exit 0
+    holofact_active && exit 0
+    g=$(glasses_json)
+    [[ -z $g ]] && exit 0
+    s=$(sense_status)
+    worn_now=""
+    [[ -n $s ]] && worn_now=$(jq -r '.worn.state // ""' <<<"$s" 2>/dev/null || true)
+    msg="$(jq -r '"\(.width)x\(.height) @ \(.refreshRate | round) Hz"' <<<"$g")"
+    if auto_enabled && [[ $(toggle_state internal-monitor-mirror) == off ]] && [[ $worn_now != not_worn ]]; then
+      omarchy-hyprland-monitor-internal off >/dev/null 2>&1 || true
+      msg="$msg · laptop screen off"
+    fi
+    "$0" reapply || true
+    g=$(glasses_json)
+    # Bring focus to the glasses so new windows open there.
+    hyprctl dispatch "hl.dsp.focus({ monitor = \"$(jq -r .name <<<"$g")\" })" >/dev/null 2>&1 || true
+    notify "XREAL connected" "$msg"
+    ;;
+
+  disconnected)
+    # On Asahi apple-dcp, DPMS sleep while locked drops DisplayPort HPD while USB 3318 stays plugged in.
+    # Only run recovery when unlocked or on a real physical USB unplug.
+    if session_locked && usb_glasses_present; then
+      exit 0
+    fi
+    if holofact_active && usb_glasses_present; then
+      exit 0
+    fi
+    omarchy-hyprland-monitor-internal recover >/dev/null 2>&1 || true
+    ;;
+
+  laptop)
+    omarchy-hyprland-monitor-internal "${2:-toggle}"
+    ;;
+
+  mirror)
+    omarchy-hyprland-monitor-internal-mirror "${2:-toggle}"
+    ;;
+
+  scale)
+    s="${2:-}"
+    [[ $s =~ ^(1|1\.25|1\.333|1\.5|1\.6|2)$ ]] || { echo "scale must be 1, 1.25, 1.333, 1.5, 1.6 or 2" >&2; exit 1; }
+    echo "$s" >"$STATE/scale"
+    g=$(glasses_json)
+    if [[ -n $g ]]; then
+      out=$(jq -r .name <<<"$g")
+      r=$(rate_pref)
+      mode="highres"
+      if [[ $r != max ]]; then
+        m=$(jq -r --arg r "$r" '
+          ([.availableModes[] | capture("^(?<w>[0-9]+)x(?<h>[0-9]+)@(?<hz>[0-9.]+)Hz$") | {w:(.w|tonumber), h:(.h|tonumber), hz:(.hz|tonumber), raw:"\(.w)x\(.h)@\(.hz)"}]) as $all
+          | ($all | max_by(.w * .h) | "\(.w)x\(.h)@") as $p
+          | first($all[] | select(.raw | startswith($p)) | select((.hz | round) == ($r | tonumber)) | .raw) // empty
+        ' <<<"$g")
+        [[ -n $m ]] && mode="$m"
+      fi
+      apply_monitor "$out" "$mode" "$s"
+    fi
+    ;;
+
+  rate)
+    r="${2:-max}"
+    [[ $r == max || $r =~ ^[0-9]{2,3}$ ]] || { echo "rate must be max or a number of Hz" >&2; exit 1; }
+    echo "$r" >"$STATE/rate"
+    "$0" reapply
+    ;;
+
+  reapply)
+    [[ ${2:-} != --force ]] && holofact_active && exit 0
+    g=$(glasses_json)
+    [[ -z $g ]] && exit 0
+    out=$(jq -r .name <<<"$g"); s=$(jq -r .scale <<<"$g")
+    r=$(rate_pref); cur=$(jq -r '.refreshRate | round' <<<"$g")
+    cur_res=$(jq -r '"\(.width)x\(.height)"' <<<"$g")
+    best_res=$(jq -r '
+      [.availableModes[] | capture("^(?<w>[0-9]+)x(?<h>[0-9]+)@") | {w:(.w|tonumber), h:(.h|tonumber), res:"\(.w)x\(.h)"}]
+      | max_by(.w * .h) | .res // empty
+    ' <<<"$g")
+    best=$(jq -r --arg p "${best_res}@" '[.availableModes[] | select(startswith($p)) | ltrimstr($p) | rtrimstr("Hz") | tonumber | round] | max // empty' <<<"$g")
+    if [[ $r == max ]]; then
+      if [[ "$cur_res" != "$best_res" || ( -n $best && $best != "$cur" ) ]]; then apply_monitor "$out" highres "$s"; fi
+    else
+      mode=$(jq -r --arg r "$r" --arg p "${best_res}@" 'first(.availableModes[] | select(startswith($p)) | select((ltrimstr($p) | rtrimstr("Hz") | tonumber | round) == ($r | tonumber)) | rtrimstr("Hz")) // empty' <<<"$g")
+      # The saved rate isn't offered in this mode: fall back to the fastest one at native res.
+      if [[ -z $mode ]]; then
+        if [[ "$cur_res" != "$best_res" || ( -n $best && $best != "$cur" ) ]]; then apply_monitor "$out" highres "$s"; fi
+      elif [[ "$cur_res" != "$best_res" || $r != "$cur" ]]; then apply_monitor "$out" "$mode" "$s"; fi
+    fi
+    ;;
+
+  auto|laptop-auto)
+    case "${2:-toggle}" in
+      on|off) echo "$2" >"$STATE/auto" ;;
+      toggle) auto_enabled && echo off >"$STATE/auto" || echo on >"$STATE/auto" ;;
+      *) echo "auto takes on, off or toggle" >&2; exit 1 ;;
+    esac
+    ;;
+
+  *) sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//'; exit 1 ;;
+esac

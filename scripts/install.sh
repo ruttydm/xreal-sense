@@ -62,6 +62,20 @@ if command -v cmake >/dev/null 2>&1 && [[ -f "$REPO_ROOT/panel/CMakeLists.txt" ]
   fi
 fi
 
+# Omarchy bar widget + its `xreal` helper. Linked, not copied, so edits land back in this repo.
+if [[ -d "$REPO_ROOT/omarchy/plugins/ruttydm.xreal" ]]; then
+  PLUGIN_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/omarchy/plugins"
+  # Quickshell won't load a plugin folder that resolves outside ~/.config, so keep a real
+  # folder and link each file into it (as Stow does for the dotfiles plugins).
+  [[ -L "$PLUGIN_DIR/ruttydm.xreal" ]] && rm "$PLUGIN_DIR/ruttydm.xreal"
+  mkdir -p "$PLUGIN_DIR/ruttydm.xreal"
+  for f in "$REPO_ROOT/omarchy/plugins/ruttydm.xreal/"*; do
+    ln -sfn "$f" "$PLUGIN_DIR/ruttydm.xreal/$(basename "$f")"
+  done
+  ln -sfn "$REPO_ROOT/omarchy/bin/xreal" "$BIN_DIR/xreal"
+  echo "Linked ruttydm.xreal bar widget and $BIN_DIR/xreal"
+fi
+
 systemctl --user daemon-reload
 systemctl --user enable --now xreal-sense.service
 systemctl --user restart xreal-sense.service
