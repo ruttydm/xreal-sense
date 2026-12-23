@@ -11,6 +11,7 @@ ColumnLayout {
     property int minimum: 0
     property int maximum: 9
     property int value: 0
+    property int tickEvery: 1
     property bool interactive: true
     signal committed(int nextValue)
 
@@ -75,16 +76,16 @@ ColumnLayout {
 
         // Step ticks
         Repeater {
-            model: Math.max(0, root.maximum - root.minimum + 1)
+            model: Math.max(0, Math.floor((root.maximum - root.minimum) / root.tickEvery) + 1)
             delegate: Rectangle {
                 required property int index
-                readonly property real t: (root.maximum > root.minimum) ? index / (root.maximum - root.minimum) : 0
+                readonly property real t: (root.maximum > root.minimum) ? index * root.tickEvery / (root.maximum - root.minimum) : 0
                 x: trackArea.pad + trackArea.usable * t - 1
                 y: trackArea.height / 2 + 6
                 width: 2
                 height: 3
                 radius: 1
-                color: (root.minimum + index <= root.previewValue) ? backend.accent : backend.border
+                color: (root.minimum + index * root.tickEvery <= root.previewValue) ? backend.accent : backend.border
                 opacity: 0.7
             }
         }

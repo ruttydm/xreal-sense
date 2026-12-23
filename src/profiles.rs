@@ -1,10 +1,13 @@
 //! Named profiles (`~/.config/xreal-sense/profiles.toml`) combining:
-//! - XREAL 1S hardware settings (brightness, dimming, color temp, ultrawide, stabilizer, 3D, auto shutdown, proximity sleep)
+//! - XREAL 1S hardware settings (brightness, dimming, color temp, screen size & distance, ultrawide, stabilizer, 3D, auto shutdown, proximity sleep)
 //! - Host display preferences (`~/.local/bin/xreal`: scale, refresh rate, laptop auto)
 //! - `xreal-sense` automation settings (worn detection, delays, take-off actions, idle inhibit, audio follow-me)
 
 use crate::config::AppConfig;
-use crate::control::{AutoShutdown, DimmerMode, GlassesCommand, GlassesControlClient, GlassesState};
+use crate::control::{
+    AutoShutdown, DimmerMode, GlassesCommand, GlassesControlClient, GlassesState,
+    execute_when_ready, m_to_dm, retry_while_busy,
+};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::env;
@@ -39,6 +42,11 @@ pub struct Profile {
     pub stabilizer: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mode_3d: Option<bool>,
+    /// Spatial screen size in percent (`100` fills the view) and distance in metres.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub screen_size_pct: Option<u16>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub screen_distance_m: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub auto_shutdown: Option<AutoShutdown>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -165,6 +173,8 @@ pub async fn capture_live_profile(
         ultrawide: glasses.and_then(|g| g.ultrawide),
         stabilizer: glasses.and_then(|g| g.stabilizer),
         mode_3d: glasses.and_then(|g| g.mode_3d),
+        screen_size_pct: glasses.and_then(|g| g.screen_size_pct),
+        screen_distance_m: glasses.and_then(|g| g.screen_distance_m),
         auto_shutdown: glasses.and_then(|g| g.auto_shutdown),
         proximity_sleep: glasses.and_then(|g| g.proximity_sleep),
         scale,
@@ -209,13 +219,17 @@ pub async fn apply_profile(
         || profile.ultrawide.is_some()
         || profile.stabilizer.is_some()
         || profile.mode_3d.is_some()
+        || profile.screen_size_pct.is_some()
+        || profile.screen_distance_m.is_some()
         || profile.auto_shutdown.is_some()
         || profile.proximity_sleep.is_some();
 
     let mut replugged = false;
+    let mut reached_glasses = false;
     if has_hw && cfg.glasses_control.enabled {
         if let Ok(mut client) = GlassesControlClient::connect_discovered().await {
             let live = client.query_state().await;
+            reached_glasses = true;
 
             if let Some(v) = profile.brightness {
                 if live.brightness != Some(v) {
@@ -256,14 +270,14 @@ pub async fn apply_profile(
             // Mode switches that can briefly re-plug DP go last, and ONLY when changed.
             if let Some(v) = profile.ultrawide {
                 if live.ultrawide != Some(v) {
-                    client.execute(GlassesCommand::UltraWide(v)).await?;
+                    execute_when_ready(GlassesCommand::UltraWide(v)).await?;
                     applied.push(format!("ultrawide={v}"));
                     replugged = true;
                 }
             }
             if let Some(v) = profile.mode_3d {
                 if live.mode_3d != Some(v) {
-                    client.execute(GlassesCommand::Mode3d(v)).await?;
+                    execute_when_ready(GlassesCommand::Mode3d(v)).await?;
                     applied.push(format!("mode_3d={v}"));
                     replugged = true;
                 }
@@ -275,6 +289,24 @@ pub async fn apply_profile(
     // so wait for the glasses' output to come back in its new mode first.
     if replugged {
         wait_for_glasses_display(glasses_width_before).await;
+    }
+
+    // Size and distance after any mode switch: 2D, 3D and ultrawide each keep their own values.
+    let size_pct = profile.screen_size_pct;
+    let distance_dm = profile.screen_distance_m.map(m_to_dm);
+    if reached_glasses && (size_pct.is_some() || distance_dm.is_some()) {
+        let res = retry_while_busy(|| async move {
+            GlassesControlClient::connect_discovered()
+                .await?
+                .apply_screen_geometry(size_pct, distance_dm)
+                .await
+        })
+        .await;
+        match res {
+            Ok(changes) => applied.extend(changes),
+            // Cosmetic, so don't leave the rest of the profile (theme, automation) unapplied.
+            Err(e) => eprintln!("warning: could not set screen size / distance: {e}"),
+        }
     }
 
     // 2. Host display settings via `~/.local/bin/xreal` (diffed against current state).
@@ -549,6 +581,16 @@ mod tests {
     }
 
     #[test]
+    fn profiles_saved_before_size_and_distance_leave_them_alone() {
+        let store: ProfileStore =
+            toml::from_str("[profiles.old]\nname = \"Old\"\nultrawide = false\n").unwrap();
+        assert_eq!(store.profiles["old"].screen_size_pct, None);
+        assert_eq!(store.profiles["old"].screen_distance_m, None);
+        let text = toml::to_string_pretty(&store).unwrap();
+        assert!(!text.contains("screen_"), "{text}");
+    }
+
+    #[test]
     fn roundtrips_profile_store_toml() {
         let mut store = ProfileStore::default();
         store.active = Some("current".into());
@@ -563,6 +605,8 @@ mod tests {
                 ultrawide: Some(false),
                 stabilizer: Some(true),
                 mode_3d: Some(false),
+                screen_size_pct: Some(110),
+                screen_distance_m: Some(4.5),
                 auto_shutdown: Some(AutoShutdown::Min10),
                 proximity_sleep: Some(true),
                 scale: Some("1.25".into()),
@@ -582,6 +626,8 @@ mod tests {
         let parsed: ProfileStore = toml::from_str(&text).unwrap();
         assert_eq!(parsed.active.as_deref(), Some("current"));
         assert_eq!(parsed.profiles["current"].dimmer, Some(DimmerMode::Theater));
+        assert_eq!(parsed.profiles["current"].screen_size_pct, Some(110));
+        assert_eq!(parsed.profiles["current"].screen_distance_m, Some(4.5));
         assert_eq!(
             parsed.profiles["current"].auto_shutdown,
             Some(AutoShutdown::Min10)

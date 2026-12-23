@@ -400,6 +400,39 @@ ApplicationWindow {
                             }
                         ]
 
+                        StepSlider {
+                            visible: backend.screenAdjustable
+                            label: "Screen Size"
+                            minimum: backend.screenSizeMin
+                            maximum: backend.screenSizeMax
+                            tickEvery: 10
+                            value: backend.screenSizePct
+                            valueText: previewValue + "%" + (backend.inchesPerSizePct > 0
+                                ? " · " + Math.round(previewValue * backend.inchesPerSizePct) + "\"" : "")
+                            leftHint: "Smaller"
+                            centerHint: "100% fills your view"
+                            rightHint: "Larger"
+                            interactive: win.hwInteractive
+                            onCommitted: function(v) { backend.setGlasses("size", String(v)) }
+                        }
+
+                        StepSlider {
+                            visible: backend.screenAdjustable
+                            label: "Screen Distance"
+                            minimum: backend.screenDistanceMinDm
+                            maximum: backend.screenDistanceMaxDm
+                            tickEvery: 10
+                            value: backend.screenDistanceDm
+                            valueText: (previewValue / 10).toFixed(1) + " m"
+                            leftHint: "Closer"
+                            centerHint: "In 2D, closer also looks larger"
+                            rightHint: "Farther"
+                            interactive: win.hwInteractive
+                            onCommitted: function(v) { backend.setGlasses("distance", (v / 10).toFixed(1)) }
+                        }
+
+                        Rectangle { visible: backend.screenAdjustable; Layout.fillWidth: true; height: 1; color: backend.border; opacity: 0.6 }
+
                         ToggleRow {
                             label: "UltraWide Mode (21:9)"
                             description: "Switch between 16:10 (1920×1200@120) and 21:9 ultrawide (2560×1080@90). Briefly reconnects display (~2s)."

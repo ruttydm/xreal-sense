@@ -4,7 +4,20 @@
 export const EYE_WIDTH_PX = 1920;
 export const EYE_HEIGHT_PX = 1080;
 export const EYE_ASPECT = EYE_WIDTH_PX / EYE_HEIGHT_PX; // 16 / 9
-export const PX_PER_DEG_XREAL_1S = 41.74; // ~1920px / 46 deg horizontal FOV
+export const PX_PER_DEG_XREAL_1S = 41.74; // ~1920px / 46 deg horizontal FOV at 100 % screen size
+
+// Live spatial screen size (1 = 100 %). A larger screen spreads the same pixels over more degrees.
+let screenScale = 1;
+
+export function setScreenScale(scale) {
+  const v = Number(scale);
+  if (Number.isFinite(v) && v >= 0.1 && v <= 10) screenScale = v;
+  return screenScale;
+}
+
+export function pxPerDeg(scale = screenScale) {
+  return PX_PER_DEG_XREAL_1S / scale;
+}
 
 export const COMFORT = Object.freeze({
   disparityWarnPx: 48,
@@ -392,6 +405,8 @@ export class HeadTrackerClient {
           const msg = JSON.parse(ev.data);
           if (msg.type === "pose") {
             this.filter.ingest(msg, performance.now());
+          } else if (msg.type === "screen") {
+            setScreenScale(msg.scale);
           } else if (msg.type === "event") {
             if (msg.event === "recentered") {
               this.filter.recenter();

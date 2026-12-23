@@ -42,6 +42,8 @@ Panel {
   readonly property string hwDimmer: typeof hw.dimmer === "string" ? hw.dimmer : ""
   readonly property bool hwUltraWide: hw.ultrawide === true
   readonly property bool hwStabilizer: hw.stabilizer === true
+  // Null on firmware that doesn't answer the size / distance commands.
+  readonly property bool hwScreenAdjustable: typeof hw.screen_size_pct === "number" && typeof hw.screen_distance_m === "number"
 
   readonly property color fg: Commons.Color.popups.text
   readonly property color dim: Qt.darker(fg, 1.45)
@@ -94,8 +96,13 @@ Panel {
     else if (setting === "dimmer") patch.dimmer = String(val)
     else if (setting === "ultrawide") patch.ultrawide = (val === "on" || val === true)
     else if (setting === "stabilizer") patch.stabilizer = (val === "on" || val === true)
+    else if (setting === "size") patch.screen_size_pct = Number(val)
+    else if (setting === "distance") patch.screen_distance_m = Number(val)
     optimisticHw(patch)
-    runSense(["glasses", "set", setting, String(val)], setting === "ultrawide" ? "all" : "glasses")
+    var refreshAfter = "glasses"
+    if (setting === "ultrawide") refreshAfter = "all"
+    else if (setting === "size" || setting === "distance") refreshAfter = "screen"
+    runSense(["glasses", "set", setting, String(val)], refreshAfter)
   }
 
   function applyProfile(id) {
@@ -283,6 +290,7 @@ Panel {
           replugRefresh.restart()
         }
         else if (lastRefresh === "cfg") root.refreshSenseCfg()
+        else if (lastRefresh === "screen") screenRefresh.restart()
         else root.refreshGlasses()
         return
       }
@@ -298,6 +306,14 @@ Panel {
     id: replugRefresh
     interval: 2800
     onTriggered: root.refreshOpenData()
+  }
+
+  // The glasses animate size / distance for 500 ms, and in 2D a new distance also changes
+  // the size: read both once they have settled.
+  Timer {
+    id: screenRefresh
+    interval: 700
+    onTriggered: root.refreshGlasses()
   }
 
   // Restart the event watcher if it exits while the glasses are still connected
@@ -358,6 +374,49 @@ Panel {
     color: root.dim
     font.family: Style.font.family
     font.pixelSize: Style.font.caption
+  }
+
+  // A label and its live value above a slider that applies on release.
+  component ValueSlider: Column {
+    id: valueSlider
+    property string label: ""
+    property string valueText: ""
+    property alias minimum: slider.minimum
+    property alias maximum: slider.maximum
+    property alias step: slider.step
+    property alias value: slider.value
+    readonly property alias liveValue: slider.liveValue
+    signal released(int value)
+
+    width: parent ? parent.width : implicitWidth
+    spacing: Style.space(4)
+
+    RowLayout {
+      width: parent.width
+      Text {
+        textFormat: Text.PlainText
+        text: valueSlider.label
+        color: root.fg
+        font.family: Style.font.family
+        font.pixelSize: Style.font.body
+      }
+      Item { Layout.fillWidth: true }
+      Text {
+        textFormat: Text.PlainText
+        text: valueSlider.valueText
+        color: root.dim
+        font.family: Style.font.family
+        font.pixelSize: Style.font.caption
+      }
+    }
+
+    PanelSlider {
+      id: slider
+      width: parent.width
+      bar: root.bar
+      integer: true
+      onReleased: function(v) { valueSlider.released(Math.round(v)) }
+    }
   }
 
   KeyboardPanel {
@@ -638,6 +697,29 @@ Panel {
                 verticalPadding: Style.space(3)
                 onClicked: root.runSense(["glasses", "recenter"], "glasses")
               }
+            }
+
+            ValueSlider {
+              visible: root.hwScreenAdjustable
+              label: strings.t("size")
+              valueText: strings.t("size.value").arg(Commons.I18n.formatNumber(Math.round(liveValue), 0))
+              minimum: root.hw.screen_size_min_pct || 80
+              maximum: root.hw.screen_size_max_pct || 130
+              step: 5
+              value: root.hw.screen_size_pct || 100
+              onReleased: function(v) { root.setHw("size", v) }
+            }
+
+            // Whole decimetres, because the slider only snaps to integers.
+            ValueSlider {
+              visible: root.hwScreenAdjustable
+              label: strings.t("distance")
+              valueText: strings.t("distance.value").arg(Commons.I18n.formatNumber(Math.round(liveValue) / 10, 1))
+              minimum: Math.round((root.hw.screen_distance_min_m || 1) * 10)
+              maximum: Math.round((root.hw.screen_distance_max_m || 10) * 10)
+              step: 5
+              value: Math.round((root.hw.screen_distance_m || 4) * 10)
+              onReleased: function(v) { root.setHw("distance", (v / 10).toFixed(1)) }
             }
 
             Toggle {

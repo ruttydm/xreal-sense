@@ -154,7 +154,7 @@ Enforced automatically by the runtime so agents cannot accidentally generate pai
    - Toe-in cameras introduce vertical disparity near screen corners and cause rapid eye fatigue.
    - `holofact-stereo.js` computes true shifted off-axis projection matrices (`left`, `right`, `top`, `bottom`) from `ipd` (`0.063 m` default, user-configurable), `focalLength` (convergence plane), and per-eye `aspect = 16 / 9`.
 2. **Vergence-Accommodation Comfort Budget:**
-   - Default safe zone keeps objects within `~±1.5°` angular disparity (`≈ ±35–45 px` horizontal shift at `1920 px` per eye).
+   - Default safe zone keeps objects within `~±1.5°` angular disparity (`≈ ±35–45 px` horizontal shift at `1920 px` per eye). On the glasses, the launcher sends the current screen size (e.g. `130 %`) to the page, so the angle the audit reports (`maxAngularDeg`) follows it. The warning and error limits are fixed in pixels.
    - **Never exceed eye separation** for distant background objects (no wall-eyed divergence).
    - **Keep primary body text near `z = 0`** (zero parallax) so text stays effortless to fuse and read.
 3. **Window-Edge Violation Prevention:**

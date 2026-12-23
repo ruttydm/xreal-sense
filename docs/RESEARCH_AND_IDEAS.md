@@ -182,12 +182,27 @@ Probing 32 read-only `Get*` RPCs returned `OK` on 31/32 (only `NRLedGetEnable` `
   - **Brightness** (`10011` / `10012`): `0..9` (10 steps), verified live write roundtrip (`9 → 8 → 9`).
   - **Electrochromic Dimming** (`10022` / `10023`, raw `10119`): official XREAL OSD levels `Clear` (`0`), `Shade` (`1`), `Theater` (`2`, raw `253/255`).
   - **Color Temperature** (`10271` / `10272`): `0..8` (`Warmer ← 4 Standard → Cooler`).
+  - **Screen Size** (`0x289d` / `0x289e`, range `0x289c`) and **Screen Distance** (`0x28a0` / `0x28a1`, range `0x289f`): implemented, **not yet tested on the 1S**. See "Screen size and distance" below.
   - **UltraWide Mode** (`10277` / `10278`): `Off` (`16:9`) / `On` (`21:9` virtual monitor, brief ~2 s DP reconnect).
   - **Stabilizer / EIS** (`0x28a6` / `0x28a7`): `On` / `Off`.
   - **3D Input Mode** (`10273` / `10274`): `2D` (`0`) / `3D SBS` (`1`). *(Future check: probe whether fw `1.9.1` exposes additional enum values on `10274` for Half-SBS or on-chip `Real 3D`.)*
   - **Auto Shutdown** (`10246` / `10247`, secs `10005`): `30s` (`0`), `5m` (`1`), `10m` (`2`), `20m` (`3`), `1h` (`4`), `Never` (`5`).
   - **Proximity Auto-Sleep** (`10008` / `10009`): `On` / `Off`.
   - **Recenter** (`10279`): one-shot X1 spatial recenter, paired with daemon relative-pose recenter.
+- **Screen size and distance (researched 2026-12-23; no write or read tried on a 1S yet):**
+  - **IDs:** named in XREAL's own `libnr_driver.so` (firmware pilot `2.1.0`): `0x289c` size range, `0x289d`/`0x289e` get/set `DiagonalFovFactor` (`1.0` = 100 %), `0x289f` distance range, `0x28a0`/`0x28a1` get/set `Depth` (metres), `0x28b8`/`0x28b9` diagonal range/current (inches). Values are `f32` (`1a 05 0d <f32 LE>` to set).
+  - **Seen working elsewhere:** `GarfDev/xreal-one-control-panel` reads both and has sliders for both on an XREAL One (fw `1.9.0`). No report of a 1S test was found.
+  - **Limits in the `2.1.0` firmware config** (used only when the range query gives no usable reply; the layout of that reply is inferred):
+
+    | Mode | Size (default) | Distance | Distance change keeps apparent size |
+    | --- | --- | --- | --- |
+    | 2D | `0.8–1.3` (`1.0`) | `1–10 m` (`4`) | no |
+    | 3D | `0.8–1.3` (`0.95`) | `1–10 m` | yes |
+    | UltraWide | `0.85–1.2` (`0.96`) | `1–10 m` | yes |
+
+  - Each mode keeps its own values, and changes animate for 500 ms. Status `5001` means busy, for about 3–5 s after a mode switch; writes are retried for up to 12 s.
+  - Never probe unknown IDs: `0x2711` hangs the control service until replug, and a getter body sent to a setter ID writes `0`.
+  - Holofacts read the size after switching to 3D and use it for the disparity angle the audit reports. The pass/fail limits stay in pixels.
 - **Permanently excluded:** firmware flash, reboot (`10034`), shutdown (`10035`), storage wipe (`10234`/`10235`), and audio protocol switching (`10092`).
 - **Implemented UI & Desktop Integration:**
   - **Named Profiles** (`~/.config/xreal-sense/profiles.toml`, `xreal-sense profile list|save|apply|delete`): snapshots hardware + `xreal` display + `xreal-sense` automation settings and diffs before writing so unchanged `ultrawide`/`mode_3d` flags never trigger unnecessary DisplayPort reconnects.
@@ -207,6 +222,7 @@ Verified from `journalctl` and kernel `apple-dcp` logs on MacBook Pro M1:
 ### Notable Community References
 - [`kevindurb/xreal-linux`](https://github.com/kevindurb/xreal-linux) — XREAL 1S (`3318:043e`, `bcdDevice 4.09`) SteamVR driver, axis map, and full decoded XREAL message-ID catalog.
 - [`0xcaff/xr-tools`](https://github.com/0xcaff/xr-tools) — Rust `xreal_one_driver` + `xreal_one_ctl` (`52998`/`52999` + Eye camera).
+- [`GarfDev/xreal-one-control-panel`](https://github.com/GarfDev/xreal-one-control-panel) — XREAL One control panel with screen size and distance sliders over `52999`.
 - [`Skarian/one-xr`](https://github.com/Skarian/one-xr) — Android Kotlin reference parser and control protocol tests.
 - [`wheaney/XRLinuxDriver`](https://github.com/wheaney/XRLinuxDriver) + [`wheaney/breezy-desktop`](https://github.com/wheaney/breezy-desktop) — Linux XR driver & virtual multi-monitor workspace (GNOME/KDE/SteamOS).
 - [`pocket-xr/pocket-xr`](https://github.com/pocket-xr/pocket-xr) — Open-source spatial desktop (Android/Windows/Steam Deck, community-tested on XREAL 1S).
