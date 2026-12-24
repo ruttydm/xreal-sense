@@ -207,7 +207,7 @@ Probing 32 read-only `Get*` RPCs returned `OK` on 31/32 (only `NRLedGetEnable` `
 - **Implemented UI & Desktop Integration:**
   - **Named Profiles** (`~/.config/xreal-sense/profiles.toml`, `xreal-sense profile list|save|apply|delete`): snapshots hardware + `xreal` display + `xreal-sense` automation settings and diffs before writing so unchanged `ultrawide`/`mode_3d` flags never trigger unnecessary DisplayPort reconnects.
   - **Live Config Hot-Reload** (`xreal-sense config get|set`, `reload_config` Unix IPC): atomically saves `config.toml` and reloads the running daemon whether glasses are connected or unplugged.
-  - **Two-Tier Omarchy UI:** upgraded `~/.config/omarchy/plugins/ruttydm.xreal/BarWidget.qml` to native Omarchy `Panel` + `KeyboardPanel` (profile pills, brightness slider, dimming `Clear/Shade/Theater`, UltraWide/Stabilizer/Recenter + existing display controls) and built the standalone C++/Qt6 Quick **`xreal-panel`** Control Panel (`panel/` → `~/.local/bin/xreal-panel`, live-themed via `omarchy theme color --all`, 15 Hz Unix socket telemetry).
+  - **Two-Tier Omarchy UI:** upgraded `~/.config/omarchy/plugins/ruttydm.xreal/BarWidget.qml` to native Omarchy `Panel` + `KeyboardPanel` (profile pills, brightness slider, dimming `Clear/Shade/Theater`, UltraWide/Stabilizer/Recenter + existing display controls) and built the standalone **`xreal-panel`** Control Panel (`panel/` → `~/.local/bin/xreal-panel`, live-themed via `omarchy theme color --all`, Unix socket telemetry). First in C++/Qt6 Quick, since 2026-12-23 in Rust on [Rune](https://github.com/anomalyco/rune).
   - **Laptop Keyboard Brightness Keys:** added `xreal-sense glasses step brightness|dimmer up|down|min|max --osd` (with `flock` serialization and native `omarchy osd -i brightness -p <pct>`) and routed `XF86MonBrightnessUp/Down` (`F1/F2`, `Shift+F1/F2`, `Alt+F1/F2`) in `~/.config/hypr/bindings.lua` via `hl.get_active_monitor()` so brightness keys control the glasses when focused and fall back to `omarchy brightness display` on the laptop/external monitor.
 
 ### 4.2 Asahi Linux (`apple-dcp`) Lock-Screen & DPMS Hotplug Lessons
@@ -507,7 +507,7 @@ Explored on Hyprland `0.57.2` (`/usr/include/hyprland/src` + `LayerShellQt 6.8.3
 | Smart idle inhibit while worn | **✅ Implemented** | No | Very Low | Very High |
 | Audio follow-me (Bose ↔ laptop, protects BT/AirPlay/headphones) | **✅ Implemented** | No | Low | High |
 | Safe port `52999` controls + named profiles + live hot-reload | **✅ Implemented** | Yes (allowlisted) | Medium | Very High |
-| Bar `KeyboardPanel` + standalone Qt6 `xreal-panel` Control Panel | **✅ Implemented** | Yes (allowlisted) | Medium | Very High |
+| Bar `KeyboardPanel` + standalone `xreal-panel` Control Panel (Rune) | **✅ Implemented** | Yes (allowlisted) | Medium | Very High |
 | Laptop keyboard brightness keys (`F1/F2`) → XREAL + Omarchy OSD | **✅ Implemented** | Yes (allowlisted) | Low | Very High |
 | True Tone white-point sync (`in_colortemp_input` + `hyprsunset`) | *Skipped (using Omarchy Nightlight)* | No | Low | — |
 | Hyprland 3D Parallax Desktop (`xreal-parallax` + Animations + Floating Tile Shadows) | **✅ Implemented** | No | Medium | Very High / Cool |

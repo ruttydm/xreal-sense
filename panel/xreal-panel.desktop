@@ -2,7 +2,7 @@
 Type=Application
 Name=XREAL Control Panel
 GenericName=AR Glasses Control Panel
-Comment=Configure XREAL 1S optics, spatial modes, profiles, and xreal-sense automation
+Comment=Change the picture, screen, profiles and automation of XREAL 1S glasses
 Exec=xreal-panel
 Icon=video-display
 Terminal=false

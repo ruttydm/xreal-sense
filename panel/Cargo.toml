@@ -1,0 +1,32 @@
+# `xreal-panel`, the control panel, on Rune (https://github.com/anomalyco/rune).
+#
+# Its own workspace on purpose: the daemon's build and lockfile never see the UI framework.
+[workspace]
+
+[package]
+name = "xreal-panel"
+version = "0.2.0"
+edition = "2024"
+description = "Control panel for XREAL 1S glasses and xreal-sense"
+license = "MIT"
+
+[features]
+# `--snap`, `--tree` and `--script` in release builds. Debug builds always have them.
+tooling = ["rune/tooling"]
+
+[dependencies]
+inotify = { version = "0.11", default-features = false }
+# Rune has no stable release yet: every Rune line must name the same revision.
+rune = { git = "https://github.com/anomalyco/rune", rev = "080b6271e3f0d3e15b2d7c0a718265217a6a8084" }
+rune-kit = { git = "https://github.com/anomalyco/rune", rev = "080b6271e3f0d3e15b2d7c0a718265217a6a8084", default-features = false }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+
+[profile.dev]
+debug = 0
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true
+panic = "abort"
