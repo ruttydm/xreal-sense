@@ -12,7 +12,7 @@ Built and verified on a MacBook Pro M1 running Asahi Linux (`aarch64`) with **Om
   - **Take-off:** pauses media (`playerctl`, falling back to MPRIS2 over `busctl --user`), routes audio back to laptop speakers (if still on XREAL), releases idle inhibit, turns the laptop display back on (`xreal laptop on`), and locks the session (`omarchy system lock`).
   - **Put-on / Worn:** acquires **Smart Idle Inhibit** (`omarchy toggle idle stay-awake`, respecting manual Stay Awake and crash-safe via `$XDG_RUNTIME_DIR/xreal-sense.idle-owned`), routes audio to the XREAL Bose speakers via PipeWire (**Audio Follow-Me**, never overriding Bluetooth, AirPlay, wired headphones, or other external USB DACs), and turns the laptop display back off when `xreal` auto mode is enabled (and not mirroring).
 - **Safe port `52999` hardware controls & named profiles:** adjust Brightness (`0..9`), Electrochromic Dimming (`Clear` / `Shade` / `Theater`), Color Temperature (`0..8`), UltraWide Mode (`21:9`), Stabilizer, 3D Mode (`2D` / `3D SBS`), Auto Shutdown (`30s`..`Never`), Proximity Auto-Sleep, and X1 Recenter — plus save/apply named presets (`~/.config/xreal-sense/profiles.toml`) combining hardware, display, and automation settings.
-- **Two-tier Omarchy UI:** fast bar `KeyboardPanel` dropdown for daily controls & 1-click profile switching + standalone native Qt6 Quick **`xreal-panel`** Control Panel (`panel/`) with live Omarchy theming and 15 Hz socket telemetry.
+- **Two-tier Omarchy UI:** fast bar `KeyboardPanel` dropdown for daily controls & 1-click profile switching + standalone **`xreal-panel`** Control Panel (`panel/`, built on [Rune](https://github.com/anomalyco/rune)) with live Omarchy theming and head tracking.
 - **Head-tracked 3D Parallax Desktop (`xreal-parallax`):** optional GPU-rendered `LayerShellQt` background layer exclusively on the XREAL display (`wallpaper`, `wallpaper_grid`, `void_stars`, `cyber_grid`) with drift-free spring head tracking, live Hyprland floating-tile cast drop-shadows, and an opt-in Floating Glass boost — auto-stopped when unplugged for 0% idle overhead.
 - **Future-ready NDJSON Unix socket (`$XDG_RUNTIME_DIR/xreal-sense.sock`):** versioned JSON-lines stream with per-client rate/topic subscriptions and `recenter` / `recalibrate` / `reload_config` commands — designed so look-to-focus, head gestures, OpenTrack bridges, and bar widgets drop right in.
 
@@ -85,7 +85,7 @@ All protocol checks were performed directly against a live XREAL 1S via `xreal-s
 ```bash
 ./scripts/install.sh
 ```
-This builds the stripped release binary and (when `cmake` + Qt6 + `LayerShellQt` are installed) the native **`xreal-panel`** Control Panel and **`xreal-parallax`** 3D depth layer, installs:
+This builds the stripped release binaries of the daemon and the **`xreal-panel`** Control Panel and (when `cmake` + Qt6 + `LayerShellQt` are installed) the **`xreal-parallax`** 3D depth layer. The panel's first build downloads the Rune UI framework and takes several minutes (`XREAL_PANEL_JOBS` sets its build jobs, 2 by default). It then installs:
 - `~/.local/bin/xreal-sense`
 - `~/.local/bin/xreal-panel` & `~/.local/share/applications/xreal-panel.desktop`
 - `~/.local/bin/xreal-parallax`
@@ -142,9 +142,9 @@ xreal-sense config set audio.follow_me true
 xreal-sense config set parallax.enabled true     # start 3D parallax layer on XREAL display
 xreal-sense config set parallax.style cyber_grid # wallpaper | wallpaper_grid | void_stars | cyber_grid
 
-# Launch standalone Qt6 Control Panel (also available in app launcher & bar widget)
-xreal-panel                                      # opens Optics & Spatial tab
-xreal-panel --tab profiles                       # optics | profiles | sense | telemetry
+# Launch the standalone Control Panel (also available in app launcher & bar widget)
+xreal-panel                                      # opens the Glasses page
+xreal-panel --tab profiles                       # glasses | desktop | profiles | automation | sensors
 
 # Direct strictly read-only hardware probe (works even with daemon stopped)
 xreal-sense probe --duration 5 --sniff-control

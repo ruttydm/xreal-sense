@@ -50,12 +50,19 @@ if [[ -d "$REPO_ROOT/skills/holofact" ]]; then
   echo "Linked holofact agent skill into ${#skill_dirs[@]} harness directories"
 fi
 
+# The first build fetches the Rune UI framework and takes several minutes. Two jobs, since its
+# larger crates need about 1 GB each. The daemon doesn't wait for it to succeed.
+if cargo build --release --locked --manifest-path "$REPO_ROOT/panel/Cargo.toml" -j "${XREAL_PANEL_JOBS:-2}"; then
+  install -m 0755 "$REPO_ROOT/panel/target/release/xreal-panel" "$BIN_DIR/xreal-panel"
+  install -m 0644 "$REPO_ROOT/panel/xreal-panel.desktop" "$APP_DIR/xreal-panel.desktop"
+  echo "Installed XREAL Control Panel to $BIN_DIR/xreal-panel"
+else
+  echo "Could not build the XREAL Control Panel; everything else is still installed" >&2
+fi
+
 if command -v cmake >/dev/null 2>&1 && [[ -f "$REPO_ROOT/panel/CMakeLists.txt" ]]; then
   cmake -S "$REPO_ROOT/panel" -B "$REPO_ROOT/panel/build" -DCMAKE_BUILD_TYPE=Release
   cmake --build "$REPO_ROOT/panel/build" -j"$(nproc)"
-  install -m 0755 "$REPO_ROOT/panel/build/xreal-panel" "$BIN_DIR/xreal-panel"
-  install -m 0644 "$REPO_ROOT/panel/xreal-panel.desktop" "$APP_DIR/xreal-panel.desktop"
-  echo "Installed XREAL Control Panel to $BIN_DIR/xreal-panel"
   if [[ -f "$REPO_ROOT/panel/build/xreal-parallax" ]]; then
     install -m 0755 "$REPO_ROOT/panel/build/xreal-parallax" "$BIN_DIR/xreal-parallax"
     echo "Installed XREAL 3D Parallax layer to $BIN_DIR/xreal-parallax"
