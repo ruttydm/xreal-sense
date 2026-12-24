@@ -107,6 +107,25 @@ test("SenseWsBridge relays 60 Hz pose frames, validates token, and forwards rece
     // Verify bridge subscribed at 60 Hz
     assert.ok(receivedCmds.some((c) => c.cmd === "subscribe" && c.rate_hz === 60));
 
+    // Screen size reaches connected pages, and pages that connect later
+    const nextScreen = (sock) =>
+      new Promise((resolve, reject) => {
+        const t = setTimeout(() => reject(new Error("Timed out waiting for screen size")), 3000);
+        sock.addEventListener("message", (ev) => {
+          const msg = JSON.parse(ev.data);
+          if (msg.type !== "screen") return;
+          clearTimeout(t);
+          resolve(msg);
+        });
+      });
+    const live = nextScreen(ws);
+    bridge.setScreenScale(NaN); // ignored
+    bridge.setScreenScale(1.3);
+    assert.deepEqual(await live, { type: "screen", scale: 1.3 });
+    const late = new WebSocket(`ws://127.0.0.1:${port}/ws/pose?token=${token}`);
+    assert.deepEqual(await nextScreen(late), { type: "screen", scale: 1.3 });
+    late.close();
+
     // Relay recenter & close commands
     ws.send(JSON.stringify({ cmd: "recenter" }));
     ws.send(JSON.stringify({ cmd: "close" }));

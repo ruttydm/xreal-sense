@@ -116,6 +116,10 @@ xreal-sense glasses step brightness up --osd     # up | down | min | max (with O
 xreal-sense glasses step dimmer up --osd         # Clear <-> Shade <-> Theater (with OSD)
 xreal-sense glasses set dimmer theater           # clear | shade | theater
 xreal-sense glasses set color-temp 4             # 0..8 (0=Warmer, 4=Standard, 8=Cooler)
+xreal-sense glasses set size 110                 # virtual screen size, 80..130 %
+xreal-sense glasses set distance 3.5             # virtual screen distance, 1..10 m
+xreal-sense glasses step size up --osd           # up | down (5 %) | min | max | -10
+xreal-sense glasses step distance down --osd     # up | down (0.5 m) | min | max | +0.1
 xreal-sense glasses set ultrawide on             # on | off (21:9 virtual monitor)
 xreal-sense glasses set stabilizer on            # on | off
 xreal-sense glasses set mode-3d off              # on | off (2D / 3D SBS)
@@ -157,12 +161,21 @@ TCP port `52999` uses a length-prefixed protobuf RPC framing (`[u16 BE magic][u3
 | Brightness | `10011` (count `10010`) | `10012` | `0..9` |
 | Electrochromic Dimming | `10022` (raw `10119`) | `10023` | `0` (`clear`), `1` (`shade`), `2` (`theater`) |
 | Color Temperature | `10271` (count `10270`) | `10272` | `0..8` (`4` = Standard) |
+| Screen Size † | `0x289d` (range `0x289c`) | `0x289e` | `80..130 %` (narrower in UltraWide) |
+| Screen Distance † | `0x28a0` (range `0x289f`) | `0x28a1` | `1.0..10.0 m` |
+| Screen Diagonal † | `0x28b9` | — | inches, read-only |
 | UltraWide Mode (21:9) | `10277` | `10278` | `0` (`off`), `1` (`on`) |
 | Stabilizer (EIS) | `0x28a6` | `0x28a7` | `0` (`off`), `1` (`on`) |
 | 3D Input Mode | `10273` | `10274` | `0` (`2D`), `1` (`3D SBS`) |
 | Auto Shutdown | `10246` (secs `10005`) | `10247` | `0..5` (`30s`, `5m`, `10m`, `20m`, `1h`, `never`) |
 | Proximity Auto-Sleep | `10008` | `10009` | `0` (`off`), `1` (`on`) |
 | Recenter | — | `10279` | one-shot `{}` |
+
+† Not yet tested on an XREAL 1S. The IDs come from XREAL's own firmware library, and another project uses size and distance on an XREAL One; see [`docs/RESEARCH_AND_IDEAS.md`](docs/RESEARCH_AND_IDEAS.md) §4.1. The controls stay hidden if the glasses don't answer.
+
+**Size and distance.** The glasses keep separate values for 2D, 3D and UltraWide. In 2D, changing the distance also changes how large the screen looks; in 3D and UltraWide the apparent size stays the same. Profiles save both values. Right after a mode switch the glasses report "busy" for a few seconds, so `xreal-sense` retries for up to 12 s.
+
+To use hotkeys, bind the `step` commands in `~/.config/hypr/bindings.lua`, for example `xreal-sense glasses step size up --osd`.
 
 Device metadata, X1 chip temperature (`10121`), audio protocol (`10091`, `UAC`), and amp volume (`10218`) are **read-only**. Firmware flashing, reboot, shutdown, storage wipe, and audio protocol switching commands are permanently excluded from the codebase.
 

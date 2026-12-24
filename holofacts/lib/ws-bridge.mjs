@@ -127,6 +127,14 @@ export class SenseWsBridge {
     this.reconnectTimer = null;
     this.stopped = false;
     this.lastPoseJson = null;
+    this.screenJson = null;
+  }
+
+  /** Tell the page how large the glasses' spatial screen is (1 = 100 %), now and on reconnect. */
+  setScreenScale(scale) {
+    if (!Number.isFinite(scale) || scale <= 0) return;
+    this.screenJson = JSON.stringify({ type: "screen", scale });
+    this.broadcast(this.screenJson);
   }
 
   start() {
@@ -240,9 +248,10 @@ export class SenseWsBridge {
     socket.setNoDelay(true);
     this.clients.add(socket);
 
-    if (this.lastPoseJson) {
+    for (const json of [this.screenJson, this.lastPoseJson]) {
+      if (!json) continue;
       try {
-        socket.write(encodeWsFrame(this.lastPoseJson));
+        socket.write(encodeWsFrame(json));
       } catch {}
     }
 

@@ -12,7 +12,6 @@ import {
   HOLO_PALETTE,
   HeadTrackerClient,
   HolofactHud,
-  PX_PER_DEG_XREAL_1S,
   attachIdleCursorHider,
   bindHolofactKeys,
   clamp,
@@ -22,6 +21,7 @@ import {
   formatModeLabel,
   isStereoFullscreenMode,
   notifyHolofactReady,
+  pxPerDeg,
   requestViewerClose,
 } from "./holofact-core.js";
 
@@ -205,7 +205,7 @@ export function evaluateLayersAudit(rects, opts = {}) {
   }
 
   const maxAbsPx = Math.max(maxCrossedPx, Math.abs(maxUncrossedPx));
-  const maxAngularDeg = Math.round((maxAbsPx / PX_PER_DEG_XREAL_1S) * 100) / 100;
+  const maxAngularDeg = Math.round((maxAbsPx / pxPerDeg()) * 100) / 100;
   const divergenceViolation = Math.abs(maxUncrossedPx) > divErrPx;
 
   if (maxCrossedPx > errPx) {

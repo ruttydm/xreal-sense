@@ -9,7 +9,8 @@ use tokio::net::UnixStream;
 use tokio::time::timeout;
 use xreal_sense::config::AppConfig;
 use xreal_sense::control::{
-    AutoShutdown, DimmerMode, GlassesCommand, GlassesControlClient, GlassesState,
+    AutoShutdown, DimmerMode, GlassesCommand, GlassesControlClient, GlassesState, ScreenStepResult,
+    dm_to_m, execute_when_ready, parse_distance_dm, parse_screen_step, parse_size_pct,
 };
 use xreal_sense::daemon::run_daemon;
 use xreal_sense::probe::{ProbeOptions, default_probe_port, run_probe};
@@ -128,19 +129,20 @@ enum GlassesCmd {
     },
     /// Set one allowlisted glasses hardware setting
     Set {
-        /// Setting: brightness, dimmer, color-temp, ultrawide, stabilizer, mode-3d, auto-shutdown, proximity-sleep
+        /// Setting: brightness, dimmer, color-temp, size, distance, ultrawide, stabilizer, mode-3d, auto-shutdown, proximity-sleep
         setting: String,
-        /// Target value (e.g. 0..9, clear|shade|theater, 0..8, on|off, 30s|5m|10m|20m|1h|never)
+        /// Target value (e.g. 0..9, clear|shade|theater, 0..8, 80..130 (% size), 1..10 (m distance), on|off, 30s|5m|10m|20m|1h|never)
         value: String,
-        /// Show Omarchy native OSD feedback after applying (brightness / dimmer)
+        /// Show Omarchy native OSD feedback after applying (brightness / dimmer / size / distance)
         #[arg(long)]
         osd: bool,
     },
     /// Step a numeric glasses setting cleanly (ideal for keyboard brightness keys)
     Step {
-        /// Setting: brightness or dimmer
+        /// Setting: brightness, dimmer, size (5 % steps) or distance (0.5 m steps)
         setting: String,
-        /// Direction/target: up, down, +1, -1, min, max
+        /// Direction/target: up, down, min, max, or an amount (brightness +1, size -10, distance +0.1)
+        #[arg(allow_negative_numbers = true)]
         direction: String,
         /// Show Omarchy native OSD feedback
         #[arg(long)]
@@ -483,6 +485,24 @@ async fn show_dimmer_osd(mode: DimmerMode) {
     spawn_detached("omarchy", &["osd", "-i", "brightness", "-m", label, "-p", pct]);
 }
 
+/// Default hotkey step for the spatial screen size (percent) and distance (decimetres).
+const SIZE_STEP_PCT: i32 = 5;
+const DISTANCE_STEP_DM: i32 = 5;
+
+/// Size / distance OSD, with a bar for where the value sits between its limits when known.
+fn show_screen_osd(label: &str, step: Option<ScreenStepResult>) {
+    let mut args = vec!["osd", "-i", "display", "-m", label];
+    let pct = step.map(|r| {
+        let span = r.max.saturating_sub(r.min).max(1) as u32;
+        let pos = r.value.clamp(r.min, r.max) - r.min;
+        (pos as u32 * 100 / span).to_string()
+    });
+    if let Some(ref p) = pct {
+        args.extend(["-p", p.as_str()]);
+    }
+    spawn_detached("omarchy", &args);
+}
+
 /// Start a helper without waiting for it, so OSD rendering never blocks the next key repeat.
 fn spawn_detached(prog: &str, args: &[&str]) {
     let _ = std::process::Command::new(prog)
@@ -621,6 +641,12 @@ async fn cmd_glasses(
                         .map_err(|_| format!("invalid color-temp '{value}' (expected 0..=8)"))?;
                     GlassesCommand::ColorTemp(v)
                 }
+                "size" | "screen-size" | "screen_size" => {
+                    GlassesCommand::ScreenSize(parse_size_pct(&value)?)
+                }
+                "distance" | "screen-distance" | "screen_distance" => {
+                    GlassesCommand::ScreenDistance(parse_distance_dm(&value)?)
+                }
                 "ultrawide" | "ultra-wide" => GlassesCommand::UltraWide(parse_bool_arg(&value)?),
                 "stabilizer" | "eis" => GlassesCommand::Stabilizer(parse_bool_arg(&value)?),
                 "mode-3d" | "mode_3d" | "3d" => GlassesCommand::Mode3d(parse_bool_arg(&value)?),
@@ -637,31 +663,25 @@ async fn cmd_glasses(
                 }
                 other => {
                     return Err(format!(
-                        "unknown setting '{other}' (supported: brightness, dimmer, color-temp, ultrawide, stabilizer, mode-3d, auto-shutdown, proximity-sleep)"
+                        "unknown setting '{other}' (supported: brightness, dimmer, color-temp, size, distance, ultrawide, stabilizer, mode-3d, auto-shutdown, proximity-sleep)"
                     ));
                 }
             };
 
-            // Right after an ultrawide / 3D switch the glasses answer "busy" (status 5001) for
-            // ~5 s. Retry mode switches through that window instead of failing.
-            let is_mode_switch = matches!(cmd, GlassesCommand::Mode3d(_) | GlassesCommand::UltraWide(_));
-            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(12);
-            loop {
-                let mut client = GlassesControlClient::connect_discovered().await?;
-                match client.execute(cmd).await {
-                    Ok(_) => break,
-                    Err(e) if is_mode_switch && e.contains("5001") && std::time::Instant::now() < deadline => {
-                        drop(client);
-                        tokio::time::sleep(std::time::Duration::from_millis(700)).await;
-                    }
-                    Err(e) => return Err(e),
-                }
-            }
+            // Mode switches, size and distance wait out the glasses' "busy" window after an
+            // ultrawide / 3D switch instead of failing.
+            execute_when_ready(cmd).await?;
             drop(_lock);
             if osd {
                 match cmd {
                     GlassesCommand::Brightness(v) => show_brightness_osd(v, 9).await,
                     GlassesCommand::Dimmer(m) => show_dimmer_osd(m).await,
+                    GlassesCommand::ScreenSize(pct) => {
+                        show_screen_osd(&format!("XREAL size: {pct}%"), None);
+                    }
+                    GlassesCommand::ScreenDistance(dm) => {
+                        show_screen_osd(&format!("XREAL distance: {:.1} m", dm_to_m(dm)), None);
+                    }
                     _ => {}
                 }
             }
@@ -756,8 +776,43 @@ async fn cmd_glasses(
                     println!("{out}");
                     Ok(())
                 }
+                "size" | "screen-size" | "screen_size" => {
+                    let step = parse_screen_step(&dir, SIZE_STEP_PCT, 1.0)?;
+                    let r = client.step_screen_size(step).await?;
+                    if osd {
+                        let inches = r.diagonal_in.map(|i| format!(" · {i}\"")).unwrap_or_default();
+                        show_screen_osd(&format!("XREAL size: {}%{inches}", r.value), Some(r));
+                    }
+                    let out = serde_json::json!({
+                        "ok": true,
+                        "setting": "size",
+                        "percent": r.value,
+                        "min": r.min,
+                        "max": r.max,
+                        "diagonal_in": r.diagonal_in,
+                    });
+                    println!("{out}");
+                    Ok(())
+                }
+                "distance" | "screen-distance" | "screen_distance" => {
+                    let step = parse_screen_step(&dir, DISTANCE_STEP_DM, 10.0)?;
+                    let r = client.step_screen_distance(step).await?;
+                    let meters = dm_to_m(r.value);
+                    if osd {
+                        show_screen_osd(&format!("XREAL distance: {meters:.1} m"), Some(r));
+                    }
+                    let out = serde_json::json!({
+                        "ok": true,
+                        "setting": "distance",
+                        "meters": meters,
+                        "min": dm_to_m(r.min),
+                        "max": dm_to_m(r.max),
+                    });
+                    println!("{out}");
+                    Ok(())
+                }
                 other => Err(format!(
-                    "unsupported step setting '{other}' (supported: brightness, dimmer)"
+                    "unsupported step setting '{other}' (supported: brightness, dimmer, size, distance)"
                 )),
             }
         }
@@ -817,6 +872,12 @@ async fn cmd_profile(
                     }
                     if let Some(d) = p.dimmer {
                         chips.push(d.as_str().to_string());
+                    }
+                    if let Some(sz) = p.screen_size_pct {
+                        chips.push(format!("size {sz}%"));
+                    }
+                    if let Some(m) = p.screen_distance_m {
+                        chips.push(format!("{m:.1} m"));
                     }
                     if let Some(uw) = p.ultrawide {
                         chips.push(if uw { "21:9".into() } else { "16:10".into() });
@@ -965,6 +1026,12 @@ fn print_human_glasses(st: &GlassesState) {
         st.ultrawide.map(|b| if b { "on" } else { "off" }).unwrap_or("?"),
         st.stabilizer.map(|b| if b { "on" } else { "off" }).unwrap_or("?"),
         st.mode_3d.map(|b| if b { "3D SBS" } else { "2D" }).unwrap_or("?"),
+    );
+    println!(
+        "Screen       : size={}{} | distance={}",
+        st.screen_size_pct.map(|v| format!("{v}%")).unwrap_or_else(|| "?".into()),
+        st.screen_diagonal_in.map(|v| format!(" ({v}\")")).unwrap_or_default(),
+        st.screen_distance_m.map(|v| format!("{v:.1} m")).unwrap_or_else(|| "?".into()),
     );
     println!(
         "Power/Audio  : auto_shutdown={} | proximity_sleep={} | audio={} ({}%) | X1={:.1}°C",

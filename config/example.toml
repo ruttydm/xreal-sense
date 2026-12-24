@@ -58,7 +58,7 @@ laptop_source = "omarchy_asahi_mic"
 
 [glasses_control]
 # Enable safe, allowlisted hardware settings over port 52999
-# (brightness, electrochromic dimming, color temp, ultrawide, stabilizer, 3D, auto shutdown, recenter).
+# (brightness, electrochromic dimming, color temp, screen size / distance, ultrawide, stabilizer, 3D, auto shutdown, recenter).
 enabled = true
 
 [parallax]

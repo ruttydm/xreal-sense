@@ -518,6 +518,12 @@ async function main() {
         windowTag: plan.windowTag,
       });
     }
+
+    // 3D keeps its own screen size, so read it only now that the glasses are in 3D.
+    if (plan.fullscreen && !shuttingDown) {
+      const glasses = await lifecycle.getGlassesStatus();
+      if (glasses?.screen_size_pct) wsBridge?.setScreenScale(glasses.screen_size_pct / 100);
+    }
   } catch (err) {
     process.stderr.write(`holofact-view: ${err.message || err}\n`);
     await shutdown(1);

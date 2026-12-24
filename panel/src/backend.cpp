@@ -121,6 +121,10 @@ Backend::Backend(QObject *parent) : QObject(parent) {
                     });
                 } else if (kind == QStringLiteral("glasses")) {
                     refreshGlasses();
+                } else if (kind == QStringLiteral("screen")) {
+                    // The glasses animate size / distance for 500 ms, and in 2D a new distance
+                    // also changes the size: read both once they have settled.
+                    m_screenRefreshTimer.start();
                 } else if (kind == QStringLiteral("config")) {
                     refreshConfig();
                 } else if (kind == QStringLiteral("profiles")) {
@@ -131,6 +135,12 @@ Backend::Backend(QObject *parent) : QObject(parent) {
 
                 runNextCommand();
             });
+
+    m_screenRefreshTimer.setSingleShot(true);
+    m_screenRefreshTimer.setInterval(700);
+    connect(&m_screenRefreshTimer, &QTimer::timeout, this, [this]() {
+        refreshGlasses();
+    });
 
     m_toastTimer.setSingleShot(true);
     m_toastTimer.setInterval(2600);
@@ -367,6 +377,20 @@ void Backend::parseGlassesJson(const QByteArray &data) {
         m_ultrawide = o.value(QStringLiteral("ultrawide")).toBool(m_ultrawide);
         m_stabilizer = o.value(QStringLiteral("stabilizer")).toBool(m_stabilizer);
         m_mode3d = o.value(QStringLiteral("mode_3d")).toBool(m_mode3d);
+
+        // Absent (null) on firmware that doesn't answer the size / distance commands.
+        const QJsonValue sizePct = o.value(QStringLiteral("screen_size_pct"));
+        const QJsonValue distanceM = o.value(QStringLiteral("screen_distance_m"));
+        m_screenAdjustable = sizePct.isDouble() && distanceM.isDouble();
+        if (m_screenAdjustable) {
+            m_screenSizePct = sizePct.toInt();
+            m_screenSizeMin = o.value(QStringLiteral("screen_size_min_pct")).toInt(80);
+            m_screenSizeMax = o.value(QStringLiteral("screen_size_max_pct")).toInt(130);
+            m_screenDistanceDm = qRound(distanceM.toDouble() * 10.0);
+            m_screenDistanceMinDm = qRound(o.value(QStringLiteral("screen_distance_min_m")).toDouble(1.0) * 10.0);
+            m_screenDistanceMaxDm = qRound(o.value(QStringLiteral("screen_distance_max_m")).toDouble(10.0) * 10.0);
+            m_inchesPerSizePct = o.value(QStringLiteral("screen_diagonal_in")).toDouble(0.0) / qMax(1, m_screenSizePct);
+        }
         m_autoShutdown = o.value(QStringLiteral("auto_shutdown")).toString(m_autoShutdown);
         m_proximitySleep = o.value(QStringLiteral("proximity_sleep")).toBool(m_proximitySleep);
 
@@ -455,6 +479,12 @@ void Backend::parseProfilesJson(const QByteArray &data) {
             const int ct = p.value(QStringLiteral("color_temp")).toInt(4);
             chips << (ct == 4 ? QStringLiteral("Std Color") : QStringLiteral("Color %1%2").arg(ct > 4 ? "+" : "").arg(ct - 4));
         }
+        if (p.contains(QStringLiteral("screen_size_pct"))) {
+            chips << QStringLiteral("Size %1%").arg(p.value(QStringLiteral("screen_size_pct")).toInt());
+        }
+        if (p.contains(QStringLiteral("screen_distance_m"))) {
+            chips << QStringLiteral("%1 m").arg(p.value(QStringLiteral("screen_distance_m")).toDouble(), 0, 'f', 1);
+        }
         if (p.contains(QStringLiteral("ultrawide"))) {
             chips << (p.value(QStringLiteral("ultrawide")).toBool() ? QStringLiteral("UltraWide 21:9") : QStringLiteral("16:10"));
         }
@@ -541,6 +571,11 @@ void Backend::setGlasses(const QString &setting, const QString &value) {
         m_stabilizer = (value == QStringLiteral("on") || value == QStringLiteral("true"));
     } else if (setting == QStringLiteral("mode-3d")) {
         m_mode3d = (value == QStringLiteral("on") || value == QStringLiteral("true") || value == QStringLiteral("3d"));
+    } else if (setting == QStringLiteral("size")) {
+        m_screenSizePct = value.toInt();
+    } else if (setting == QStringLiteral("distance")) {
+        m_screenDistanceDm = qRound(value.toDouble() * 10.0);
+        m_inchesPerSizePct = 0.0; // depends on distance; the next read fills it in again
     } else if (setting == QStringLiteral("auto-shutdown")) {
         m_autoShutdown = value;
     } else if (setting == QStringLiteral("proximity-sleep")) {
@@ -548,9 +583,12 @@ void Backend::setGlasses(const QString &setting, const QString &value) {
     }
     emit glassesChanged();
 
-    const QString refresh = (setting == QStringLiteral("ultrawide") || setting == QStringLiteral("mode-3d"))
-        ? QStringLiteral("all")
-        : QStringLiteral("glasses");
+    QString refresh = QStringLiteral("glasses");
+    if (setting == QStringLiteral("ultrawide") || setting == QStringLiteral("mode-3d")) {
+        refresh = QStringLiteral("all");
+    } else if (setting == QStringLiteral("size") || setting == QStringLiteral("distance")) {
+        refresh = QStringLiteral("screen");
+    }
 
     enqueueCommand({
         QStringLiteral("xreal-sense"),

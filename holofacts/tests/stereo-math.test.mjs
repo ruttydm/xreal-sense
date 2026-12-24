@@ -1,7 +1,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { HeadPoseFilter } from "../runtime/holofact-core.js";
+import {
+  HeadPoseFilter,
+  PX_PER_DEG_XREAL_1S,
+  pxPerDeg,
+  setScreenScale,
+} from "../runtime/holofact-core.js";
 import {
   computeOffAxisFrustums,
   evaluateStereoAudit,
@@ -161,4 +166,14 @@ test("HeadPoseFilter spring mode tracks turns and decays cleanly on rest/recente
     f.ingest({ connected: true, worn: true, gyro: [0, 0, 0], rel: [0, 0, 0] }, t);
   }
   assert.ok(Math.abs(f.snapshot().x) < 0.02);
+});
+
+test("angular disparity follows the glasses' screen size", () => {
+  assert.equal(pxPerDeg(), PX_PER_DEG_XREAL_1S);
+  setScreenScale(1.3);
+  assert.ok(Math.abs(pxPerDeg() - PX_PER_DEG_XREAL_1S / 1.3) < 1e-9);
+  for (const bad of [0, -1, NaN, "x", undefined, 1000]) setScreenScale(bad);
+  assert.ok(Math.abs(pxPerDeg() - PX_PER_DEG_XREAL_1S / 1.3) < 1e-9, "bad values are ignored");
+  setScreenScale(1);
+  assert.equal(pxPerDeg(), PX_PER_DEG_XREAL_1S);
 });

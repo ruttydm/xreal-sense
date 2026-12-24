@@ -80,6 +80,15 @@ class Backend : public QObject {
     Q_PROPERTY(bool ultrawide READ ultrawide NOTIFY glassesChanged)
     Q_PROPERTY(bool stabilizer READ stabilizer NOTIFY glassesChanged)
     Q_PROPERTY(bool mode3d READ mode3d NOTIFY glassesChanged)
+    // Spatial screen: size in percent, distance in decimetres (whole slider steps).
+    Q_PROPERTY(bool screenAdjustable READ screenAdjustable NOTIFY glassesChanged)
+    Q_PROPERTY(int screenSizePct READ screenSizePct NOTIFY glassesChanged)
+    Q_PROPERTY(int screenSizeMin READ screenSizeMin NOTIFY glassesChanged)
+    Q_PROPERTY(int screenSizeMax READ screenSizeMax NOTIFY glassesChanged)
+    Q_PROPERTY(int screenDistanceDm READ screenDistanceDm NOTIFY glassesChanged)
+    Q_PROPERTY(int screenDistanceMinDm READ screenDistanceMinDm NOTIFY glassesChanged)
+    Q_PROPERTY(int screenDistanceMaxDm READ screenDistanceMaxDm NOTIFY glassesChanged)
+    Q_PROPERTY(double inchesPerSizePct READ inchesPerSizePct NOTIFY glassesChanged)
     Q_PROPERTY(QString autoShutdown READ autoShutdown NOTIFY glassesChanged)
     Q_PROPERTY(bool proximitySleep READ proximitySleep NOTIFY glassesChanged)
     Q_PROPERTY(QString audioProtocol READ audioProtocol NOTIFY glassesChanged)
@@ -194,6 +203,14 @@ public:
     bool ultrawide() const { return m_ultrawide; }
     bool stabilizer() const { return m_stabilizer; }
     bool mode3d() const { return m_mode3d; }
+    bool screenAdjustable() const { return m_screenAdjustable; }
+    int screenSizePct() const { return m_screenSizePct; }
+    int screenSizeMin() const { return m_screenSizeMin; }
+    int screenSizeMax() const { return m_screenSizeMax; }
+    int screenDistanceDm() const { return m_screenDistanceDm; }
+    int screenDistanceMinDm() const { return m_screenDistanceMinDm; }
+    int screenDistanceMaxDm() const { return m_screenDistanceMaxDm; }
+    double inchesPerSizePct() const { return m_inchesPerSizePct; }
     QString autoShutdown() const { return m_autoShutdown; }
     bool proximitySleep() const { return m_proximitySleep; }
     QString audioProtocol() const { return m_audioProtocol; }
@@ -350,6 +367,14 @@ private:
     bool m_ultrawide = false;
     bool m_stabilizer = true;
     bool m_mode3d = false;
+    bool m_screenAdjustable = true;
+    int m_screenSizePct = 100;
+    int m_screenSizeMin = 80;
+    int m_screenSizeMax = 130;
+    int m_screenDistanceDm = 40;
+    int m_screenDistanceMinDm = 10;
+    int m_screenDistanceMaxDm = 100;
+    double m_inchesPerSizePct = 0.0; // 0 = diagonal unknown
     QString m_autoShutdown{"10m"};
     bool m_proximitySleep = true;
     QString m_audioProtocol{"UAC"};
@@ -409,4 +434,5 @@ private:
     QString m_toastText;
     bool m_toastIsError = false;
     QTimer m_toastTimer;
+    QTimer m_screenRefreshTimer;
 };
